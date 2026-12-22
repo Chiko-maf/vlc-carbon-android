@@ -1,1 +1,130 @@
-index
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>VLC Carbon</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<div class="app-shell" id="appShell">
+  <section class="jf-view" id="jfView">
+    <div class="jf-topbar">
+      <div class="jf-search-wrap">
+        <svg viewBox="0 0 24 24"><path d="M15.5 14h-.79l-.28-.27A6.47 6.47 0 0016 9.5 6.5 6.5 0 109.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>
+        <input type="text" id="jfSearchInput" placeholder="Search shows & movies...">
+      </div>
+      <div class="jf-topbar-actions">
+        <button class="ghost-btn small" id="jfRefreshBtn">Refresh</button>
+        <button class="ghost-btn small" id="jfAccountBtn">Sign In</button>
+      </div>
+    </div>
+
+    <div class="jf-scroll">
+      <div class="jf-hero hidden" id="jfHero">
+        <div class="jf-hero-bg" id="jfHeroBg"></div>
+        <div class="jf-hero-content">
+          <span class="jf-hero-eyebrow" id="jfHeroEyebrow">FEATURED</span>
+          <h1 class="jf-hero-title" id="jfHeroTitle"></h1>
+          <p class="jf-hero-desc" id="jfHeroDesc"></p>
+          <div class="jf-hero-actions">
+            <button class="primary-btn" id="jfHeroPlayBtn">Play</button>
+            <button class="ghost-btn hidden" id="jfHeroEpisodesBtn">Episodes</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="jf-rows" id="jfRows"></div>
+    </div>
+  </section>
+
+  <section class="player-view hidden" id="playerView">
+    <div class="top-vignette hud-el">
+      <button class="icon-btn" id="backToLibBtn">
+        <svg viewBox="0 0 24 24"><path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"/></svg>
+      </button>
+      <div class="title-block">
+        <span class="media-eyebrow" id="mediaEyebrow">VLC CARBON</span>
+        <h2 class="media-title" id="mediaTitle">Loading...</h2>
+        <div class="media-meta" id="mediaMeta"></div>
+      </div>
+    </div>
+
+    <div class="center-stage" id="centerStage">
+      <div class="osd-toast" id="osdToast"></div>
+      <div class="center-controls hud-el">
+        <button class="circle-btn" id="back10Btn">-10s</button>
+        <button class="play-btn" id="playBtn">
+          <svg id="playIcon" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
+        </button>
+        <button class="circle-btn" id="fwd10Btn">+10s</button>
+      </div>
+    </div>
+
+    <div class="bottom-overlay hud-el">
+      <div class="scrubber-container">
+        <span class="time-text" id="currentTime">00:00</span>
+        <div class="progress-wrap" id="progressWrap">
+          <div class="progress-bg">
+            <div class="progress-fill" id="progressFill"></div>
+            <div class="chapter-markers" id="chapterMarkers"></div>
+            <div class="progress-thumb" id="progressThumb"></div>
+          </div>
+        </div>
+        <span class="time-text right" id="totalTime">00:00</span>
+      </div>
+
+      <div class="controls-bar">
+        <div class="ctrl-group">
+          <button class="pill-btn" id="prevBtn">Prev</button>
+          <button class="pill-btn" id="nextBtn">Next</button>
+        </div>
+        <div class="ctrl-group">
+          <button class="pill-btn" id="speedBtn">1.0x</button>
+          <button class="pill-btn" id="audioBtn">Audio</button>
+          <button class="pill-btn" id="subBtn">CC: Off</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <div class="modal-backdrop hidden" id="jfLoginModal">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Connect Jellyfin Server</h3>
+        <button class="icon-btn modal-close">&times;</button>
+      </div>
+      <input type="text" class="text-input" id="jfServerInput" placeholder="http://192.168.0.87:8096">
+      <input type="text" class="text-input" id="jfUserInput" placeholder="Username">
+      <input type="password" class="text-input" id="jfPassInput" placeholder="Password">
+      <div class="jf-error hidden" id="jfLoginError"></div>
+      <div class="modal-actions">
+        <button class="ghost-btn hidden" id="jfSignOutBtn">Sign Out</button>
+        <button class="primary-btn" id="jfSignInSubmitBtn">Connect</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop hidden" id="jfSeriesModal">
+    <div class="modal-card series-modal">
+      <div class="series-banner" id="seriesBanner">
+        <button class="icon-btn modal-close series-close">&times;</button>
+        <div class="series-banner-info">
+          <h2 id="seriesTitle"></h2>
+          <p id="seriesOverview"></p>
+        </div>
+      </div>
+      <div class="season-tabs" id="seasonTabs"></div>
+      <div class="episode-list" id="episodeList"></div>
+    </div>
+  </div>
+</div>
+
+<script src="jellyfin.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
