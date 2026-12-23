@@ -48,7 +48,7 @@ class MainActivity : AppCompatActivity() {
     private var mediaPlayer: MediaPlayer? = null
     private var mediaSession: MediaSession? = null
 
-    @Volatile private var playerState: String = "idle"
+    @Volatile private var currentPlayerState: String = "idle"
     @Volatile private var hasVideo: Boolean = false
     @Volatile private var currentLengthMs: Long = 0L
 
@@ -136,10 +136,10 @@ class MainActivity : AppCompatActivity() {
                 when (event.type) {
                     MediaPlayer.Event.Opening,
                     MediaPlayer.Event.Buffering -> {
-                        playerState = "buffering"
+                        currentPlayerState = "buffering"
                     }
                     MediaPlayer.Event.Playing -> {
-                        playerState = "playing"
+                        currentPlayerState = "playing"
                         currentLengthMs = length.coerceAtLeast(0L)
                         runOnUiThread {
                             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -147,14 +147,14 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                     MediaPlayer.Event.Paused -> {
-                        playerState = "paused"
+                        currentPlayerState = "paused"
                         runOnUiThread {
                             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                             updateMediaSessionState(PlaybackState.STATE_PAUSED)
                         }
                     }
                     MediaPlayer.Event.Stopped -> {
-                        playerState = "stopped"
+                        currentPlayerState = "stopped"
                         hasVideo = false
                         runOnUiThread {
                             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -163,7 +163,7 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                     MediaPlayer.Event.EndReached -> {
-                        playerState = "ended"
+                        currentPlayerState = "ended"
                         hasVideo = false
                         runOnUiThread {
                             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -172,7 +172,7 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                     MediaPlayer.Event.EncounteredError -> {
-                        playerState = "error"
+                        currentPlayerState = "error"
                         hasVideo = false
                         runOnUiThread {
                             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -366,7 +366,7 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 mediaPlayer?.stop()
                 hasVideo = false
-                playerState = "stopped"
+                currentPlayerState = "stopped"
             }
         }
 
@@ -477,7 +477,7 @@ class MainActivity : AppCompatActivity() {
                 subArr.put(JSONObject().put("id", t.id).put("name", t.name ?: "Sub ${t.id}"))
             }
 
-            json.put("state", playerState)
+            json.put("state", currentPlayerState)
             json.put("is_playing", mp.isPlaying)
             json.put("has_video", hasVideo)
             json.put("time_ms", time)
