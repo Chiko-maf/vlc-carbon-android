@@ -13,6 +13,8 @@ let hudTimer = null;
 let toastTimer = null;
 let isScrubbing = false;
 let jfSearchTimer = null;
+const DL_STORAGE_KEY = 'vlc_carbon_android_downloads';
+let downloads = [];
 
 const jfView = document.getElementById('jfView');
 const playerView = document.getElementById('playerView');
@@ -23,6 +25,10 @@ const jfHeroTitle = document.getElementById('jfHeroTitle');
 const jfHeroDesc = document.getElementById('jfHeroDesc');
 const jfHeroPlayBtn = document.getElementById('jfHeroPlayBtn');
 const jfHeroEpisodesBtn = document.getElementById('jfHeroEpisodesBtn');
+const jfHeroDownloadBtn = document.getElementById('jfHeroDownloadBtn');
+const jfDownloadsBtn = document.getElementById('jfDownloadsBtn');
+const jfDownloadsModal = document.getElementById('jfDownloadsModal');
+const jfDownloadsList = document.getElementById('jfDownloadsList');
 const jfRows = document.getElementById('jfRows');
 const jfSearchInput = document.getElementById('jfSearchInput');
 const jfAccountBtn = document.getElementById('jfAccountBtn');
@@ -73,6 +79,7 @@ function showToast(text) {
 function closeModals() {
   jfLoginModal.classList.add('hidden');
   jfSeriesModal.classList.add('hidden');
+  jfDownloadsModal.classList.add('hidden');
 }
 
 function resetHudTimer() {
@@ -255,6 +262,9 @@ async function loadSeasonEpisodes(seriesId, seasonId) {
       const pct = getProgressPct(ep);
       const thumb = jf.cardImageUrl(ep, true);
       const epNum = ep.IndexNumber != null ? `${ep.IndexNumber}. ` : '';
+      const dlEntry = findDownload(ep.Id);
+      const dlDone = dlEntry && dlEntry.status === 'completed';
+      const dlActive = dlEntry && isDlActive(dlEntry);
       row.innerHTML = `
         <div class="ep-thumb">
           ${thumb ? `<img src="${thumb}" loading="lazy" alt="">` : ''}
@@ -264,7 +274,13 @@ async function loadSeasonEpisodes(seriesId, seasonId) {
           <div class="ep-title">${epNum}${ep.Name}</div>
           <div class="ep-desc">${ep.Overview || ''}</div>
         </div>
+        <button class="ep-dl-btn ${dlDone ? 'done' : ''}" data-dl-ep="${ep.Id}">${dlDone ? 'Saved' : dlActive ? `${dlPct(dlEntry)}%` : 'Save'}</button>
       `;
+      row.querySelector('.ep-dl-btn').addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (dlDone || dlActive) openDownloadsModal();
+        else startJfDownload(ep);
+      });
       row.addEventListener('click', () => playJellyfinItem(ep, episodes, idx));
       episodeList.appendChild(row);
     });
@@ -309,6 +325,276 @@ function buildJfRow(title, items, landscape = false) {
   return section;
 }
 
+function loadDownloads() {
+  try {
+    const raw = localStorage.getItem(DL_STORAGE_KEY);
+    downloads = raw ? JSON.parse(raw) : [];
+  } catch (_) {
+    downloads = [];
+  }
+  pollDownloads();
+}
+
+function saveDownloads() {
+  localStorage.setItem(DL_STORAGE_KEY, JSON.stringify(downloads));
+}
+
+function findDownload(itemId) {
+  return downloads.find(d => d.id === itemId) || null;
+}
+
+function isDlActive(entry) {
+  return entry && (entry.status === 'pending' || entry.status === 'downloading' || entry.status === 'paused');
+}
+
+function dlPct(entry) {
+  if (!entry || !entry.total || entry.total <= 0) return 0;
+  return Math.min(100, Math.round((entry.downloaded / entry.total) * 100));
+}
+
+function formatBytes(bytes) {
+  if (!bytes || bytes <= 0) return '0 B';
+  if (bytes >= 1073741824) return `${(bytes / 1073741824).toFixed(2)} GB`;
+  if (bytes >= 1048576) return `${(bytes / 1048576).toFixed(1)} MB`;
+  return `${Math.round(bytes / 1024)} KB`;
+}
+
+function detectExtension(item) {
+  if (item.Path && item.Path.includes('.')) {
+    const ext = item.Path.split('.').pop().toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (ext && ext.length <= 5) return ext;
+  }
+  const container = item.MediaSources && item.MediaSources[0] && item.MediaSources[0].Container;
+  if (container) {
+    const first = container.split(',')[0].toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (first && first.length <= 5) return first;
+  }
+  return 'mkv';
+}
+
+function buildDownloadFileName(item) {
+  const ext = detectExtension(item);
+  let base;
+  if (item.Type === 'Episode') {
+    const s = item.ParentIndexNumber != null ? `S${String(item.ParentIndexNumber).padStart(2, '0')}` : '';
+    const e = item.IndexNumber != null ? `E${String(item.IndexNumber).padStart(2, '0')}` : '';
+    base = `${item.SeriesName || 'Show'} - ${s}${e} - ${item.Name}`;
+  } else {
+    base = item.ProductionYear ? `${item.Name} (${item.ProductionYear})` : item.Name;
+  }
+  return `${base}.${ext}`;
+}
+
+function startJfDownload(item) {
+  if (!jf.isConnected() || !item || item.Type === 'Series') return;
+  const existing = findDownload(item.Id);
+  if (existing && isDlActive(existing)) {
+    openDownloadsModal();
+    return;
+  }
+  const lbl = formatItemLabel(item);
+  const fileName = buildDownloadFileName(item);
+  const raw = vlc.startDownload(
+    jf.downloadUrl(item.Id),
+    jf.authHeader(jf.session.accessToken),
+    fileName,
+    lbl.title
+  );
+  const res = JSON.parse(raw);
+  if (res.error) {
+    downloads = [{
+      id: item.Id,
+      dlId: -1,
+      title: lbl.title,
+      subtitle: lbl.sub,
+      eyebrow: item.Type === 'Episode' ? 'OFFLINE · EPISODE' : 'OFFLINE · MOVIE',
+      filePath: '',
+      downloaded: 0,
+      total: 0,
+      status: 'error',
+      error: res.error,
+    }, ...downloads.filter(d => d.id !== item.Id)];
+  } else {
+    downloads = [{
+      id: item.Id,
+      dlId: res.downloadId,
+      title: lbl.title,
+      subtitle: lbl.sub,
+      eyebrow: item.Type === 'Episode' ? 'OFFLINE · EPISODE' : 'OFFLINE · MOVIE',
+      filePath: '',
+      downloaded: 0,
+      total: 0,
+      status: 'pending',
+      error: null,
+    }, ...downloads.filter(d => d.id !== item.Id)];
+  }
+  saveDownloads();
+  updateDownloadUI();
+  openDownloadsModal();
+}
+
+function pollDownloads() {
+  let changed = false;
+  downloads.forEach((entry) => {
+    if (entry.dlId == null || entry.dlId < 0) return;
+    if (!isDlActive(entry)) return;
+    try {
+      const st = JSON.parse(vlc.getDownloadStatus(entry.dlId));
+      if (st.status === 'missing') {
+        entry.status = 'error';
+        entry.error = 'Download removed or missing';
+        changed = true;
+        return;
+      }
+      entry.status = st.status;
+      entry.downloaded = st.downloaded || 0;
+      entry.total = st.total || 0;
+      if (st.file_path) entry.filePath = st.file_path;
+      if (st.status === 'error') {
+        entry.error = st.reason === 403
+          ? 'Download forbidden (HTTP 403). Enable Allow media downloading in Jellyfin.'
+          : `Failed (code ${st.reason})`;
+      }
+      changed = true;
+    } catch (_) {}
+  });
+  if (changed) {
+    saveDownloads();
+    updateDownloadUI();
+  }
+}
+
+function updateHeroDownloadBtn() {
+  if (!heroItem || heroItem.Type === 'Series') {
+    jfHeroDownloadBtn.classList.add('hidden');
+    return;
+  }
+  const entry = findDownload(heroItem.Id);
+  if (entry && isDlActive(entry)) jfHeroDownloadBtn.textContent = `Downloading ${dlPct(entry)}%`;
+  else if (entry && entry.status === 'completed') jfHeroDownloadBtn.textContent = 'Downloaded';
+  else jfHeroDownloadBtn.textContent = 'Download';
+  jfHeroDownloadBtn.classList.remove('hidden');
+}
+
+function updateDownloadUI() {
+  const activeCount = downloads.filter(isDlActive).length;
+  jfDownloadsBtn.textContent = activeCount > 0 ? `Offline (${activeCount})` : 'Offline';
+  updateHeroDownloadBtn();
+  document.querySelectorAll('[data-dl-ep]').forEach((btn) => {
+    const entry = findDownload(btn.dataset.dlEp);
+    const done = entry && entry.status === 'completed';
+    btn.classList.toggle('done', Boolean(done));
+    btn.textContent = done ? 'Saved' : isDlActive(entry) ? `${dlPct(entry)}%` : 'Save';
+  });
+  if (!jfDownloadsModal.classList.contains('hidden')) {
+    renderDownloadsList();
+  }
+}
+
+function renderDownloadsList() {
+  jfDownloadsList.innerHTML = '';
+  if (downloads.length === 0) {
+    jfDownloadsList.innerHTML = '<div style="padding:18px;text-align:center;color:var(--text-secondary);font-size:13px;">No offline downloads yet.</div>';
+    return;
+  }
+  downloads.forEach((entry) => {
+    const row = document.createElement('div');
+    row.className = 'dl-item';
+    const pct = dlPct(entry);
+    const active = isDlActive(entry);
+    let subText = '';
+    if (active) {
+      subText = entry.total > 0
+        ? `${entry.status === 'paused' ? 'Paused' : 'Downloading'} ${pct}% · ${formatBytes(entry.downloaded)} / ${formatBytes(entry.total)}`
+        : `${entry.status === 'pending' ? 'Queued...' : `Downloading · ${formatBytes(entry.downloaded)}`}`;
+    } else if (entry.status === 'completed') {
+      subText = `Saved offline · ${formatBytes(entry.downloaded || entry.total)}`;
+    } else {
+      subText = entry.error || 'Download failed';
+    }
+
+    const top = document.createElement('div');
+    top.className = 'dl-item-top';
+    const info = document.createElement('div');
+    info.className = 'dl-item-info';
+    const titleEl = document.createElement('div');
+    titleEl.className = 'dl-item-title';
+    titleEl.textContent = entry.title;
+    const subEl = document.createElement('div');
+    subEl.className = `dl-item-sub ${entry.status === 'error' ? 'err' : ''}`;
+    subEl.textContent = subText;
+    info.append(titleEl, subEl);
+
+    const actions = document.createElement('div');
+    actions.className = 'dl-item-actions';
+
+    if (active) {
+      const cancelBtn = document.createElement('button');
+      cancelBtn.className = 'ghost-btn small';
+      cancelBtn.textContent = 'Cancel';
+      cancelBtn.addEventListener('click', () => {
+        if (entry.dlId >= 0) vlc.cancelDownload(entry.dlId);
+        downloads = downloads.filter(d => d.id !== entry.id);
+        saveDownloads();
+        updateDownloadUI();
+      });
+      actions.appendChild(cancelBtn);
+    } else if (entry.status === 'completed' && entry.filePath) {
+      const playBtn = document.createElement('button');
+      playBtn.className = 'primary-btn';
+      playBtn.style.padding = '6px 12px';
+      playBtn.style.fontSize = '12px';
+      playBtn.textContent = 'Play';
+      playBtn.addEventListener('click', () => {
+        closeModals();
+        playlist = [{
+          name: entry.title,
+          subtitle: entry.subtitle || 'Offline file',
+          eyebrow: entry.eyebrow || 'OFFLINE MEDIA',
+          target: entry.filePath,
+          jfItemId: null,
+          resumeMs: 0,
+        }];
+        playIndex(0);
+      });
+      actions.appendChild(playBtn);
+    }
+
+    if (!active) {
+      const delBtn = document.createElement('button');
+      delBtn.className = 'ghost-btn small';
+      delBtn.textContent = 'Delete';
+      delBtn.addEventListener('click', () => {
+        vlc.deleteDownload(entry.dlId != null ? entry.dlId : -1, entry.filePath || '');
+        downloads = downloads.filter(d => d.id !== entry.id);
+        saveDownloads();
+        updateDownloadUI();
+      });
+      actions.appendChild(delBtn);
+    }
+
+    top.append(info, actions);
+    row.appendChild(top);
+
+    if (active) {
+      const bar = document.createElement('div');
+      bar.className = 'dl-bar';
+      const fill = document.createElement('div');
+      fill.className = 'dl-bar-fill';
+      fill.style.width = `${pct}%`;
+      bar.appendChild(fill);
+      row.appendChild(bar);
+    }
+    jfDownloadsList.appendChild(row);
+  });
+}
+
+function openDownloadsModal() {
+  pollDownloads();
+  renderDownloadsList();
+  jfDownloadsModal.classList.remove('hidden');
+}
+
 function renderJfHero(item) {
   heroItem = item;
   if (!item) {
@@ -323,6 +609,7 @@ function renderJfHero(item) {
   jfHeroDesc.textContent = item.Overview || lbl.sub;
   jfHeroPlayBtn.textContent = getResumeMs(item) > 0 ? 'Resume' : 'Play';
   jfHeroEpisodesBtn.classList.toggle('hidden', item.Type !== 'Series' && !item.SeriesId);
+  updateHeroDownloadBtn();
   jfHero.classList.remove('hidden');
 }
 
@@ -491,6 +778,14 @@ subBtn.addEventListener('click', () => {
 jfAccountBtn.addEventListener('click', openJfLoginModal);
 document.getElementById('jfRefreshBtn').addEventListener('click', loadJellyfinHome);
 jfHeroPlayBtn.addEventListener('click', () => { if (heroItem) handleJfCardClick(heroItem); });
+jfDownloadsBtn.addEventListener('click', openDownloadsModal);
+jfHeroDownloadBtn.addEventListener('click', () => {
+  if (!heroItem || heroItem.Type === 'Series') return;
+  const entry = findDownload(heroItem.Id);
+  if (entry && (entry.status === 'completed' || isDlActive(entry))) openDownloadsModal();
+  else startJfDownload(heroItem);
+});
+
 jfHeroEpisodesBtn.addEventListener('click', () => {
   if (!heroItem) return;
   const target = heroItem.Type === 'Series'
@@ -534,8 +829,10 @@ jfSignOutBtn.addEventListener('click', () => {
 
 document.querySelectorAll('.modal-close').forEach(btn => btn.addEventListener('click', closeModals));
 
+loadDownloads();
 jf.loadSession();
 updateJfAccountUI();
 if (jf.isConnected()) loadJellyfinHome();
 else renderJfDisconnected();
 setInterval(pollStatus, 300);
+setInterval(pollDownloads, 1000);
