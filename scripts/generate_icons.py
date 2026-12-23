@@ -5,6 +5,7 @@ from PIL import Image, ImageDraw, ImageFont, ImageFilter
 ROOT = Path(__file__).resolve().parent.parent
 RES = ROOT / "app" / "src" / "main" / "res"
 
+
 LEGACY_SIZES = {
     "mipmap-mdpi": 48,
     "mipmap-hdpi": 72,
