@@ -35,6 +35,7 @@
           <div class="jf-hero-actions">
             <button class="primary-btn" id="jfHeroPlayBtn">Play</button>
             <button class="ghost-btn hidden" id="jfHeroEpisodesBtn">Episodes</button>
+            <button class="ghost-btn" id="jfHeroInfoBtn">More Info</button>
             <button class="ghost-btn hidden" id="jfHeroDownloadBtn">Download</button>
           </div>
         </div>
@@ -107,6 +108,41 @@
       <div class="modal-actions">
         <button class="ghost-btn hidden" id="jfSignOutBtn">Sign Out</button>
         <button class="primary-btn" id="jfSignInSubmitBtn">Connect</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop hidden" id="jfInfoModal">
+    <div class="modal-card info-modal">
+      <div class="info-banner" id="infoBanner">
+        <button class="icon-btn modal-close info-close">&times;</button>
+        <div class="info-banner-content">
+          <span class="jf-hero-eyebrow" id="infoEyebrow">MOVIE</span>
+          <h2 id="infoTitle"></h2>
+          <div class="info-meta-pills" id="infoMeta"></div>
+        </div>
+      </div>
+      <div class="info-body">
+        <p class="info-overview" id="infoOverview"></p>
+        <div class="info-actions">
+          <button class="primary-btn" id="infoPlayBtn">Play</button>
+          <button class="ghost-btn" id="infoDownloadBtn">Download</button>
+        </div>
+        <div class="info-dl-wrap hidden" id="infoDlWrap">
+          <div class="info-dl-top">
+            <span id="infoDlText">Downloading...</span>
+            <button class="ghost-btn small" id="infoDlCancelBtn">Cancel</button>
+          </div>
+          <div class="dl-bar"><div class="dl-bar-fill" id="infoDlFill" style="width:0%"></div></div>
+        </div>
+        <div class="info-episodes-section hidden" id="infoEpisodesSection">
+          <div class="info-episodes-head">
+            <span class="info-section-label">Episodes</span>
+            <span class="info-season-summary" id="infoSeasonSummary"></span>
+          </div>
+          <div class="info-season-tabs" id="infoSeasonTabs"></div>
+          <div class="info-episode-list" id="infoEpisodeList"></div>
+        </div>
       </div>
     </div>
   </div>

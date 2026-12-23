@@ -124,10 +124,11 @@ streamUrl(itemId) {
 
   async getHomeData() {
     const uid = this.session.userId;
-    const resumeRes = await this.request(`/Users/${uid}/Items/Resume?Limit=16&Recursive=true&Fields=Overview,ParentId,SeriesId,Path,MediaSources&MediaTypes=Video`);
-    const nextUpRes = await this.request(`/Shows/NextUp?UserId=${uid}&Limit=16&Fields=Overview,Path,MediaSources`);
-    const latestMovies = await this.request(`/Users/${uid}/Items/Latest?IncludeItemTypes=Movie&Limit=16&Fields=Overview,Path,MediaSources`);
-    const latestShows = await this.request(`/Users/${uid}/Items/Latest?IncludeItemTypes=Series&Limit=16&Fields=Overview`);
+    const fields = 'Overview,ParentId,SeriesId,SeasonId,Genres,CommunityRating,OfficialRating,RunTimeTicks,Path,MediaSources';
+    const resumeRes = await this.request(`/Users/${uid}/Items/Resume?Limit=16&Recursive=true&Fields=${fields}&MediaTypes=Video`);
+    const nextUpRes = await this.request(`/Shows/NextUp?UserId=${uid}&Limit=16&Fields=${fields}`);
+    const latestMovies = await this.request(`/Users/${uid}/Items/Latest?IncludeItemTypes=Movie&Limit=16&Fields=${fields}`);
+    const latestShows = await this.request(`/Users/${uid}/Items/Latest?IncludeItemTypes=Series&Limit=16&Fields=${fields}`);
     return {
       resume: (resumeRes && resumeRes.Items) || [],
       nextUp: (nextUpRes && nextUpRes.Items) || [],
@@ -136,10 +137,16 @@ streamUrl(itemId) {
     };
   },
 
- async search(query) {
+ async getItemDetails(itemId) {
     const uid = this.session.userId;
+    return this.request(`/Users/${uid}/Items/${itemId}`);
+  },
+
+  async search(query) {
+    const uid = this.session.userId;
+    const fields = 'Overview,ParentId,SeriesId,SeasonId,Genres,CommunityRating,OfficialRating,RunTimeTicks,Path,MediaSources';
     const res = await this.request(
-      `/Users/${uid}/Items?SearchTerm=${encodeURIComponent(query)}&IncludeItemTypes=Movie,Series&Recursive=true&Limit=24&Fields=Overview,Path,MediaSources`
+      `/Users/${uid}/Items?SearchTerm=${encodeURIComponent(query)}&IncludeItemTypes=Movie,Series&Recursive=true&Limit=40&Fields=${fields}`
     );
     return (res && res.Items) || [];
   },
@@ -152,7 +159,8 @@ streamUrl(itemId) {
 
   async getEpisodes(seriesId, seasonId) {
     const uid = this.session.userId;
-    const res = await this.request(`/Shows/${seriesId}/Episodes?SeasonId=${seasonId}&UserId=${uid}&Fields=Overview,Path,MediaSources`);
+    const fields = 'Overview,ParentId,SeriesId,SeasonId,Genres,CommunityRating,OfficialRating,RunTimeTicks,Path,MediaSources';
+    const res = await this.request(`/Shows/${seriesId}/Episodes?SeasonId=${seasonId}&UserId=${uid}&Fields=${fields}`);
     return (res && res.Items) || [];
   },
 
