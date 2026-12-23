@@ -20,6 +20,8 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -30,6 +32,7 @@ import org.videolan.libvlc.Media
 import org.videolan.libvlc.MediaPlayer
 import org.videolan.libvlc.util.VLCVideoLayout
 import java.io.BufferedReader
+import java.io.File
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
@@ -132,12 +135,129 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun open(target: String) {
             runOnUiThread {
-                val media = Media(libVlc, Uri.parse(target))
+                val media = if (target.startsWith("/")) {
+                    Media(libVlc, target)
+                } else if (target.startsWith("file://")) {
+                    val p = Uri.parse(target).path
+                    if (!p.isNullOrEmpty()) Media(libVlc, p) else Media(libVlc, Uri.parse(target))
+                } else {
+                    Media(libVlc, Uri.parse(target))
+                }
                 media.setHWDecoderEnabled(true, false)
                 mediaPlayer.media = media
                 media.release()
                 mediaPlayer.play()
             }
+        }
+
+        private fun sanitizeFileName(name: String): String {
+            val cleaned = name.replace(Regex("[<>:\"/\\\\|?*\\x00-\\x1F]"), "_").trim().trim('.')
+            return if (cleaned.isEmpty()) "media.mkv" else cleaned
+        }
+
+        @JavascriptInterface
+        fun startDownload(urlStr: String, authHeader: String, fileName: String, title: String): String {
+            return try {
+                if (Build.VERSION.SDK_INT >= 33 &&
+                    ContextCompat.checkSelfPermission(
+                        this@MainActivity,
+                        Manifest.permission.POST_NOTIFICATIONS
+                    ) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    ActivityCompat.requestPermissions(
+                        this@MainActivity,
+                        arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                        101
+                    )
+                }
+
+                val safeName = sanitizeFileName(fileName)
+                val outDir = getExternalFilesDir(Environment.DIRECTORY_MOVIES)
+                if (outDir != null) {
+                    val sub = File(outDir, "VLCCarbon")
+                    if (!sub.exists()) sub.mkdirs()
+                }
+
+                val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+                val req = DownloadManager.Request(Uri.parse(urlStr)).apply {
+                    setTitle(title)
+                    setDescription("Downloading for offline playback")
+                    setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                    setAllowedOverMetered(true)
+                    setAllowedOverRoaming(false)
+                    if (authHeader.isNotBlank()) {
+                        addRequestHeader("Authorization", authHeader)
+                    }
+                    setDestinationInExternalFilesDir(
+                        this@MainActivity,
+                        Environment.DIRECTORY_MOVIES,
+                        "VLCCarbon/$safeName"
+                    )
+                }
+                val dlId = dm.enqueue(req)
+                JSONObject().put("downloadId", dlId).toString()
+            } catch (e: Exception) {
+                JSONObject().put("error", e.message ?: "Download failed").toString()
+            }
+        }
+
+        @JavascriptInterface
+        fun getDownloadStatus(dlId: Long): String {
+            val out = JSONObject()
+            val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+            val query = DownloadManager.Query().setFilterById(dlId)
+            val cursor = dm.query(query) ?: return out.put("status", "missing").toString()
+            cursor.use { c ->
+                if (!c.moveToFirst()) {
+                    return out.put("status", "missing").toString()
+                }
+                val statusCode = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
+                val downloaded = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR))
+                val total = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES))
+                val localUri = c.getString(c.getColumnIndexOrThrow(DownloadManager.COLUMN_LOCAL_URI)) ?: ""
+                val reason = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON))
+                val statusStr = when (statusCode) {
+                    DownloadManager.STATUS_PENDING -> "pending"
+                    DownloadManager.STATUS_RUNNING -> "downloading"
+                    DownloadManager.STATUS_PAUSED -> "paused"
+                    DownloadManager.STATUS_SUCCESSFUL -> "completed"
+                    DownloadManager.STATUS_FAILED -> "error"
+                    else -> "pending"
+                }
+                val localPath = if (localUri.startsWith("file://")) {
+                    Uri.parse(localUri).path ?: localUri
+                } else {
+                    localUri
+                }
+                out.put("status", statusStr)
+                out.put("downloaded", downloaded.coerceAtLeast(0L))
+                out.put("total", total.coerceAtLeast(0L))
+                out.put("file_path", localPath)
+                out.put("reason", reason)
+            }
+            return out.toString()
+        }
+
+        @JavascriptInterface
+        fun cancelDownload(dlId: Long) {
+            try {
+                val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+                dm.remove(dlId)
+            } catch (_: Exception) {}
+        }
+
+        @JavascriptInterface
+        fun deleteDownload(dlId: Long, path: String) {
+            try {
+                if (dlId >= 0) {
+                    val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+                    dm.remove(dlId)
+                }
+                if (path.isNotBlank()) {
+                    val f = File(path)
+                    if (f.exists()) f.delete()
+                }
+            } catch (_: Exception) {}
         }
 
         @JavascriptInterface
