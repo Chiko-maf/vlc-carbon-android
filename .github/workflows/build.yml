@@ -21,6 +21,19 @@ jobs:
         with:
           gradle-version: '8.9'
 
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Generate app icons and TV banners
+        run: |
+          pip install pillow
+          python scripts/generate_icons.py
+
+      - name: Build Debug APK
+        run: gradle assembleDebug
+      
       - name: Build Debug APK
         run: gradle assembleDebug
 
