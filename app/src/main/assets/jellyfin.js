@@ -112,16 +112,21 @@ const JellyfinAPI = {
     return this.imageUrl(item.SeriesId || item.Id, 'Primary', 320);
   },
 
-  streamUrl(itemId) {
+streamUrl(itemId) {
     const { serverUrl, accessToken } = this.session;
     return `${serverUrl}/Videos/${itemId}/stream?Static=true&api_key=${encodeURIComponent(accessToken)}`;
   },
 
+  downloadUrl(itemId) {
+    const { serverUrl } = this.session;
+    return `${serverUrl}/Items/${itemId}/Download`;
+  },
+
   async getHomeData() {
     const uid = this.session.userId;
-    const resumeRes = await this.request(`/Users/${uid}/Items/Resume?Limit=16&Recursive=true&Fields=Overview,ParentId,SeriesId&MediaTypes=Video`);
-    const nextUpRes = await this.request(`/Shows/NextUp?UserId=${uid}&Limit=16&Fields=Overview`);
-    const latestMovies = await this.request(`/Users/${uid}/Items/Latest?IncludeItemTypes=Movie&Limit=16&Fields=Overview`);
+    const resumeRes = await this.request(`/Users/${uid}/Items/Resume?Limit=16&Recursive=true&Fields=Overview,ParentId,SeriesId,Path,MediaSources&MediaTypes=Video`);
+    const nextUpRes = await this.request(`/Shows/NextUp?UserId=${uid}&Limit=16&Fields=Overview,Path,MediaSources`);
+    const latestMovies = await this.request(`/Users/${uid}/Items/Latest?IncludeItemTypes=Movie&Limit=16&Fields=Overview,Path,MediaSources`);
     const latestShows = await this.request(`/Users/${uid}/Items/Latest?IncludeItemTypes=Series&Limit=16&Fields=Overview`);
     return {
       resume: (resumeRes && resumeRes.Items) || [],
@@ -131,10 +136,10 @@ const JellyfinAPI = {
     };
   },
 
-  async search(query) {
+ async search(query) {
     const uid = this.session.userId;
     const res = await this.request(
-      `/Users/${uid}/Items?SearchTerm=${encodeURIComponent(query)}&IncludeItemTypes=Movie,Series&Recursive=true&Limit=24&Fields=Overview`
+      `/Users/${uid}/Items?SearchTerm=${encodeURIComponent(query)}&IncludeItemTypes=Movie,Series&Recursive=true&Limit=24&Fields=Overview,Path,MediaSources`
     );
     return (res && res.Items) || [];
   },
@@ -147,7 +152,7 @@ const JellyfinAPI = {
 
   async getEpisodes(seriesId, seasonId) {
     const uid = this.session.userId;
-    const res = await this.request(`/Shows/${seriesId}/Episodes?SeasonId=${seasonId}&UserId=${uid}&Fields=Overview`);
+    const res = await this.request(`/Shows/${seriesId}/Episodes?SeasonId=${seasonId}&UserId=${uid}&Fields=Overview,Path,MediaSources`);
     return (res && res.Items) || [];
   },
 
