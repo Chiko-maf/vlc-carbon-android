@@ -19,6 +19,7 @@
         <input type="text" id="jfSearchInput" placeholder="Search shows & movies...">
       </div>
       <div class="jf-topbar-actions">
+        <button class="ghost-btn small" id="jfDownloadsBtn">Offline</button>
         <button class="ghost-btn small" id="jfRefreshBtn">Refresh</button>
         <button class="ghost-btn small" id="jfAccountBtn">Sign In</button>
       </div>
@@ -34,6 +35,7 @@
           <div class="jf-hero-actions">
             <button class="primary-btn" id="jfHeroPlayBtn">Play</button>
             <button class="ghost-btn hidden" id="jfHeroEpisodesBtn">Episodes</button>
+            <button class="ghost-btn hidden" id="jfHeroDownloadBtn">Download</button>
           </div>
         </div>
       </div>
@@ -106,6 +108,16 @@
         <button class="ghost-btn hidden" id="jfSignOutBtn">Sign Out</button>
         <button class="primary-btn" id="jfSignInSubmitBtn">Connect</button>
       </div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop hidden" id="jfDownloadsModal">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Offline Downloads</h3>
+        <button class="icon-btn modal-close">&times;</button>
+      </div>
+      <div class="dl-list" id="jfDownloadsList"></div>
     </div>
   </div>
 
