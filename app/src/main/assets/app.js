@@ -98,6 +98,13 @@ function showToast(text) {
   toastTimer = setTimeout(() => osdToast.classList.remove('show'), 1600);
 }
 
+function hasOpenModal() {
+  return !jfLoginModal.classList.contains('hidden') ||
+    !jfSeriesModal.classList.contains('hidden') ||
+    !jfInfoModal.classList.contains('hidden') ||
+    !jfDownloadsModal.classList.contains('hidden');
+}
+
 function closeModals() {
   jfLoginModal.classList.add('hidden');
   jfSeriesModal.classList.add('hidden');
@@ -229,8 +236,8 @@ function playIndex(idx) {
   showPlayer();
   vlc.open(item.target);
   if (vlc.setMetadata) {
-  vlc.setMetadata(item.name || 'VLC Carbon', item.subtitle || 'VLC Carbon');
-}
+    vlc.setMetadata(item.name || 'VLC Carbon', item.subtitle || 'VLC Carbon');
+  }
   if (activeJfItem) jf.reportPlaybackStart(activeJfItem, pendingResumeMs);
 }
 
@@ -316,7 +323,7 @@ async function loadSeasonEpisodes(seriesId, seasonId) {
 }
 
 function handleJfCardClick(item) {
-  if (item.Type === 'Series') openSeriesModal(item);
+  if (item.Type === 'Series') openInfoModal(item);
   else playJellyfinItem(item);
 }
 
@@ -1329,7 +1336,7 @@ jfHeroEpisodesBtn.addEventListener('click', () => {
   const target = heroItem.Type === 'Series'
     ? heroItem
     : { Id: heroItem.SeriesId, Name: heroItem.SeriesName || heroItem.Name, Overview: heroItem.Overview || '' };
-  openSeriesModal(target);
+  openInfoModal(target);
 });
 
 jfSearchInput.addEventListener('input', () => {
@@ -1374,6 +1381,18 @@ if (jf.isConnected()) loadJellyfinHome();
 else renderJfDisconnected();
 setInterval(pollStatus, 300);
 setInterval(pollDownloads, 1000);
+
+window.onAndroidBack = function () {
+  if (hasOpenModal()) {
+    closeModals();
+    return true;
+  }
+  if (!playerView.classList.contains('hidden')) {
+    showLibrary();
+    return true;
+  }
+  return false;
+};
 
 window.onAndroidMediaAction = function (action) {
   if (action === 'next') {
