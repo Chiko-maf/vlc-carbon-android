@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
 <title>VLC Carbon</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -20,8 +20,9 @@
       </div>
       <div class="jf-topbar-actions">
         <button class="ghost-btn small" id="jfDownloadsBtn">Offline</button>
-        <button class="ghost-btn small" id="jfRefreshBtn">Refresh</button>
-        <button class="ghost-btn small" id="jfAccountBtn">Sign In</button>
+        <button class="ghost-btn small" id="jfRefreshBtn" title="Refresh">&#x21bb;</button>
+        <button class="ghost-btn small" id="jfSettingsBtn" title="Settings">&#x2699;</button>
+        <button class="ghost-btn small" id="jfAccountBtn">Servers</button>
       </div>
     </div>
 
@@ -55,6 +56,7 @@
         <h2 class="media-title" id="mediaTitle">Loading...</h2>
         <div class="media-meta" id="mediaMeta"></div>
       </div>
+      <button class="pill-btn" id="pipBtn">PiP</button>
     </div>
 
     <div class="center-stage" id="centerStage">
@@ -67,6 +69,8 @@
         <button class="circle-btn" id="fwd10Btn">+10s</button>
       </div>
     </div>
+
+    <button class="skip-segment-btn hidden" id="skipSegmentBtn">Skip Intro</button>
 
     <div class="bottom-overlay hud-el">
       <div class="scrubber-container">
@@ -95,23 +99,147 @@
     </div>
   </section>
 
+  <!-- Servers & Login Modal -->
   <div class="modal-backdrop hidden" id="jfLoginModal">
-    <div class="modal-card">
+    <div class="modal-card server-modal">
       <div class="modal-header">
-        <h3>Connect Jellyfin Server</h3>
+        <div class="modal-title-row">
+          <h3>Jellyfin Servers</h3>
+          <span class="count-pill" id="savedServersCount">0 / 5</span>
+        </div>
         <button class="icon-btn modal-close">&times;</button>
       </div>
+
+      <div class="saved-servers-list" id="savedServersList"></div>
+
+      <div class="modal-divider"></div>
+      <span class="info-section-label">Add / Connect Server</span>
+      <input type="text" class="text-input" id="jfServerNameInput" placeholder="Server Name (e.g. Home Server)">
       <input type="text" class="text-input" id="jfServerInput" placeholder="http://192.168.0.87:8096">
       <input type="text" class="text-input" id="jfUserInput" placeholder="Username">
       <input type="password" class="text-input" id="jfPassInput" placeholder="Password">
       <div class="jf-error hidden" id="jfLoginError"></div>
       <div class="modal-actions">
-        <button class="ghost-btn hidden" id="jfSignOutBtn">Sign Out</button>
-        <button class="primary-btn" id="jfSignInSubmitBtn">Connect</button>
+        <button class="ghost-btn hidden" id="jfSignOutBtn">Disconnect</button>
+        <button class="primary-btn" id="jfSignInSubmitBtn">Connect &amp; Save</button>
       </div>
     </div>
   </div>
 
+  <!-- Settings & Appearance Modal -->
+  <div class="modal-backdrop hidden" id="jfSettingsModal">
+    <div class="modal-card settings-modal">
+      <div class="modal-header">
+        <h3>Settings</h3>
+        <button class="icon-btn modal-close">&times;</button>
+      </div>
+
+      <div class="settings-body">
+        <span class="info-section-label">Appearance</span>
+
+        <div class="setting-row">
+          <div class="setting-label">
+            <strong>Theme</strong>
+            <span>Switch between true black and light</span>
+          </div>
+          <div class="seg-group" id="themeSeg">
+            <button type="button" class="seg-btn" data-val="dark">Dark</button>
+            <button type="button" class="seg-btn" data-val="light">Light</button>
+          </div>
+        </div>
+
+        <div class="setting-row col">
+          <div class="setting-label">
+            <strong>Accent Color</strong>
+            <span>Highlights, buttons, and progress bars</span>
+          </div>
+          <div class="swatch-row" id="accentSwatches">
+            <button type="button" class="swatch-btn" data-val="#FF221B" style="--sw:#FF221B" title="Carbon Red"></button>
+            <button type="button" class="swatch-btn" data-val="#5E9E72" style="--sw:#5E9E72" title="Sage Green"></button>
+            <button type="button" class="swatch-btn" data-val="#FF5A1F" style="--sw:#FF5A1F" title="Burnt Orange"></button>
+            <button type="button" class="swatch-btn" data-val="#2E8BFF" style="--sw:#2E8BFF" title="Cobalt Blue"></button>
+            <button type="button" class="swatch-btn" data-val="#9D6CFF" style="--sw:#9D6CFF" title="Violet"></button>
+          </div>
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-label">
+            <strong>Poster Size</strong>
+            <span>Card width across home rows</span>
+          </div>
+          <div class="seg-group" id="posterSizeSeg">
+            <button type="button" class="seg-btn" data-val="compact">S</button>
+            <button type="button" class="seg-btn" data-val="standard">M</button>
+            <button type="button" class="seg-btn" data-val="large">L</button>
+          </div>
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-label">
+            <strong>Card Corners</strong>
+            <span>Poster border roundness</span>
+          </div>
+          <div class="seg-group" id="cardRadiusSeg">
+            <button type="button" class="seg-btn" data-val="sharp">Sharp</button>
+            <button type="button" class="seg-btn" data-val="rounded">Mid</button>
+            <button type="button" class="seg-btn" data-val="soft">Soft</button>
+          </div>
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-label">
+            <strong>Featured Hero Banner</strong>
+            <span>Show large artwork banner at top</span>
+          </div>
+          <label class="toggle-switch">
+            <input type="checkbox" id="toggleHeroSwitch">
+            <span class="toggle-slider"></span>
+          </label>
+        </div>
+
+        <div class="modal-divider"></div>
+        <span class="info-section-label">Playback</span>
+
+        <div class="setting-row">
+          <div class="setting-label">
+            <strong>Auto-Skip Intros</strong>
+            <span>Automatically jump past episode intros</span>
+          </div>
+          <label class="toggle-switch">
+            <input type="checkbox" id="toggleAutoSkipSwitch">
+            <span class="toggle-slider"></span>
+          </label>
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-label">
+            <strong>Auto-Play Next Episode</strong>
+            <span>Queue next episode when one finishes</span>
+          </div>
+          <label class="toggle-switch">
+            <input type="checkbox" id="toggleAutoNextSwitch">
+            <span class="toggle-slider"></span>
+          </label>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- On-Demand Download Quality Modal -->
+  <div class="modal-backdrop hidden" id="jfQualityModal">
+    <div class="modal-card quality-modal">
+      <div class="modal-header">
+        <div>
+          <h3>Download Quality</h3>
+          <div class="quality-sub" id="qualityItemTitle"></div>
+        </div>
+        <button class="icon-btn modal-close">&times;</button>
+      </div>
+      <div class="quality-list" id="qualityOptionsList"></div>
+    </div>
+  </div>
+
+  <!-- Netflix-Style Info & Episodes Modal -->
   <div class="modal-backdrop hidden" id="jfInfoModal">
     <div class="modal-card info-modal">
       <div class="info-banner" id="infoBanner">
@@ -147,6 +275,7 @@
     </div>
   </div>
 
+  <!-- Offline Downloads Modal -->
   <div class="modal-backdrop hidden" id="jfDownloadsModal">
     <div class="modal-card">
       <div class="modal-header">
@@ -154,20 +283,6 @@
         <button class="icon-btn modal-close">&times;</button>
       </div>
       <div class="dl-list" id="jfDownloadsList"></div>
-    </div>
-  </div>
-
-  <div class="modal-backdrop hidden" id="jfSeriesModal">
-    <div class="modal-card series-modal">
-      <div class="series-banner" id="seriesBanner">
-        <button class="icon-btn modal-close series-close">&times;</button>
-        <div class="series-banner-info">
-          <h2 id="seriesTitle"></h2>
-          <p id="seriesOverview"></p>
-        </div>
-      </div>
-      <div class="season-tabs" id="seasonTabs"></div>
-      <div class="episode-list" id="episodeList"></div>
     </div>
   </div>
 </div>

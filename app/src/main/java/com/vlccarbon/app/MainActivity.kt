@@ -37,6 +37,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -49,9 +50,11 @@ import org.videolan.libvlc.util.VLCVideoLayout
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import kotlin.math.ceil
 
 class MainActivity : AppCompatActivity() {
 
+    private lateinit var rootView: FrameLayout
     private lateinit var videoLayout: VLCVideoLayout
     private lateinit var webView: WebView
     private var libVlc: LibVLC? = null
@@ -63,6 +66,11 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var currentLengthMs: Long = 0L
     @Volatile private var currentTitle: String = "VLC Carbon"
     @Volatile private var currentSubtitle: String = ""
+
+    private var safeTopDp: Int = 0
+    private var safeBottomDp: Int = 0
+    private var safeLeftDp: Int = 0
+    private var safeRightDp: Int = 0
 
     private val noisyReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -82,6 +90,10 @@ class MainActivity : AppCompatActivity() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
         window.statusBarColor = Color.TRANSPARENT
         window.navigationBarColor = Color.TRANSPARENT
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes.layoutInDisplayCutoutMode =
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
@@ -95,7 +107,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        val root = FrameLayout(this).apply {
+        rootView = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -117,7 +129,12 @@ class MainActivity : AppCompatActivity() {
             )
             setBackgroundColor(Color.TRANSPARENT)
             overScrollMode = View.OVER_SCROLL_NEVER
-            webViewClient = WebViewClient()
+            webViewClient = object : WebViewClient() {
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    super.onPageFinished(view, url)
+                    applySafeAreaCss()
+                }
+            }
             webChromeClient = WebChromeClient()
             settings.apply {
                 javaScriptEnabled = true
@@ -132,16 +149,66 @@ class MainActivity : AppCompatActivity() {
             addJavascriptInterface(AndroidVlcBridge(), "AndroidVLC")
         }
 
-        root.addView(videoLayout)
-        root.addView(webView)
-        setContentView(root)
+        rootView.addView(videoLayout)
+        rootView.addView(webView)
+        setContentView(rootView)
 
+        ViewCompat.setOnApplyWindowInsetsListener(rootView) { _, insets ->
+            val cutout = insets.getInsets(WindowInsetsCompat.Type.displayCutout())
+            val density = resources.displayMetrics.density
+            safeTopDp = ceil(cutout.top / density).toInt()
+            safeBottomDp = ceil(cutout.bottom / density).toInt()
+            safeLeftDp = ceil(cutout.left / density).toInt()
+            safeRightDp = ceil(cutout.right / density).toInt()
+            applySafeAreaCss()
+            insets
+        }
+        ViewCompat.requestApplyInsets(rootView)
+
+        applyImmersiveFullscreen()
         initVlc()
         setupMediaSession()
         setupServiceActions()
         setupBackHandler()
 
         webView.loadUrl("file:///android_asset/index.html")
+    }
+
+    private fun isTvDevice(): Boolean {
+        return packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+    }
+
+    private fun applyImmersiveFullscreen() {
+        val controller = WindowInsetsControllerCompat(window, window.decorView)
+        controller.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.hide(WindowInsetsCompat.Type.systemBars())
+    }
+
+    private fun applySafeAreaCss() {
+        val js = """
+            (function(){
+              var s = document.documentElement.style;
+              s.setProperty('--safe-top', '${safeTopDp}px');
+              s.setProperty('--safe-bottom', '${safeBottomDp}px');
+              s.setProperty('--safe-left', '${safeLeftDp}px');
+              s.setProperty('--safe-right', '${safeRightDp}px');
+            })();
+        """.trimIndent()
+        webView.post { webView.evaluateJavascript(js, null) }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            applyImmersiveFullscreen()
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        applyImmersiveFullscreen()
+        ViewCompat.requestApplyInsets(rootView)
     }
 
     private fun initVlc() {
@@ -214,6 +281,10 @@ class MainActivity : AppCompatActivity() {
                             mediaSession?.isActive = false
                             MediaPlaybackService.stop(this@MainActivity)
                             updatePipParams()
+                            webView.evaluateJavascript(
+                                "window.onAndroidPlaybackEnded && window.onAndroidPlaybackEnded()",
+                                null
+                            )
                         }
                     }
                     MediaPlayer.Event.EncounteredError -> {
@@ -340,12 +411,18 @@ class MainActivity : AppCompatActivity() {
     ) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         webView.visibility = if (isInPictureInPictureMode) View.GONE else View.VISIBLE
+        if (!isInPictureInPictureMode) {
+            applyImmersiveFullscreen()
+            ViewCompat.requestApplyInsets(rootView)
+        }
     }
 
     override fun onResume() {
         super.onResume()
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N || !isInPictureInPictureMode) {
             webView.visibility = View.VISIBLE
+            applyImmersiveFullscreen()
+            ViewCompat.requestApplyInsets(rootView)
         }
     }
 
@@ -451,17 +528,6 @@ class MainActivity : AppCompatActivity() {
         })
     }
 
-    private fun setSystemBarsVisible(visible: Boolean) {
-        val controller = WindowInsetsControllerCompat(window, window.decorView)
-        if (visible) {
-            controller.show(WindowInsetsCompat.Type.systemBars())
-        } else {
-            controller.systemBarsBehavior =
-                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            controller.hide(WindowInsetsCompat.Type.systemBars())
-        }
-    }
-
     override fun onDestroy() {
         super.onDestroy()
         MediaPlaybackService.onAction = null
@@ -486,6 +552,11 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun open(target: String) {
+            openAt(target, 0L)
+        }
+
+        @JavascriptInterface
+        fun openAt(target: String, startTimeMs: Long) {
             runOnUiThread {
                 val vlc = libVlc ?: return@runOnUiThread
                 val mp = mediaPlayer ?: return@runOnUiThread
@@ -500,6 +571,10 @@ class MainActivity : AppCompatActivity() {
                     Media(vlc, target)
                 }
                 media.setHWDecoderEnabled(true, false)
+                if (startTimeMs > 1000L) {
+                    val sec = startTimeMs / 1000L
+                    media.addOption(":start-time=$sec")
+                }
                 mp.media = media
                 media.release()
                 mp.play()
@@ -614,13 +689,14 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun setFullscreen(enabled: Boolean) {
             runOnUiThread {
-                setSystemBarsVisible(!enabled)
+                applyImmersiveFullscreen()
             }
         }
 
         @JavascriptInterface
         fun setOrientation(mode: String) {
             runOnUiThread {
+                if (isTvDevice()) return@runOnUiThread
                 requestedOrientation = when (mode.lowercase()) {
                     "landscape" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                     "portrait" -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
@@ -636,6 +712,7 @@ class MainActivity : AppCompatActivity() {
             if (mp == null) {
                 json.put("state", "idle")
                 json.put("is_playing", false)
+                json.put("is_seekable", false)
                 json.put("has_video", false)
                 json.put("time_ms", 0)
                 json.put("length_ms", 0)
@@ -645,6 +722,7 @@ class MainActivity : AppCompatActivity() {
                 json.put("sub_track", -1)
                 json.put("audio_tracks", JSONArray())
                 json.put("sub_tracks", JSONArray())
+                json.put("chapters", JSONArray())
                 return json.toString()
             }
 
@@ -662,8 +740,21 @@ class MainActivity : AppCompatActivity() {
                 subArr.put(JSONObject().put("id", t.id).put("name", t.name ?: "Sub ${t.id}"))
             }
 
+            val chaptersArr = JSONArray()
+            try {
+                mp.getChapters(-1)?.forEach { ch ->
+                    chaptersArr.put(
+                        JSONObject()
+                            .put("name", ch.name ?: "")
+                            .put("time_offset_ms", ch.timeOffset.coerceAtLeast(0L))
+                            .put("duration_ms", ch.duration.coerceAtLeast(0L))
+                    )
+                }
+            } catch (_: Throwable) {}
+
             json.put("state", currentPlayerState)
             json.put("is_playing", mp.isPlaying)
+            json.put("is_seekable", mp.isSeekable)
             json.put("has_video", hasVideo)
             json.put("time_ms", time)
             json.put("length_ms", len)
@@ -673,6 +764,7 @@ class MainActivity : AppCompatActivity() {
             json.put("sub_track", mp.spuTrack)
             json.put("audio_tracks", audioArr)
             json.put("sub_tracks", subArr)
+            json.put("chapters", chaptersArr)
             return json.toString()
         }
 

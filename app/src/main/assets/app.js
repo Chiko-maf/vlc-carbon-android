@@ -1,26 +1,57 @@
 const jf = window.JellyfinAPI;
 const vlc = window.AndroidVLC;
 const SPEEDS = [0.75, 1.0, 1.25, 1.5, 2.0];
+const DL_STORAGE_KEY = 'vlc_carbon_android_downloads';
+const SETTINGS_KEY = 'vlc_carbon_settings';
 
+const QUALITY_PRESETS = [
+  { key: 'original', label: 'Original (Direct)', desc: 'Full untouched source · Zero server load', maxWidth: 0, videoBitrate: 0, audioBitrate: 0 },
+  { key: '1080p', label: '1080p High', desc: '4 Mbps H.264 · Crisp for larger screens', maxWidth: 1920, videoBitrate: 4000000, audioBitrate: 192000 },
+  { key: '720p', label: '720p Balanced', desc: '2 Mbps H.264 · Great mobile size & clarity', maxWidth: 1280, videoBitrate: 2000000, audioBitrate: 128000 },
+  { key: '480p', label: '480p Compact', desc: '1 Mbps H.264 · Smallest offline footprint', maxWidth: 854, videoBitrate: 1000000, audioBitrate: 128000 },
+];
+
+const DEFAULT_SETTINGS = {
+  theme: 'dark',
+  accent: '#FF221B',
+  posterSize: 'standard',
+  cardRadius: 'rounded',
+  showHero: true,
+  autoSkipIntro: false,
+  autoNext: true,
+};
+
+let settings = { ...DEFAULT_SETTINGS };
 let playlist = [];
 let currentIndex = -1;
 let lastStatus = null;
 let activeJfItem = null;
 let pendingResumeMs = 0;
+let resumeAttempts = 0;
+let lastResumeAttemptAt = 0;
+let resumeDeadlineAt = 0;
+let playbackEndHandled = false;
 let lastJfSyncTime = 0;
 let heroItem = null;
 let hudTimer = null;
 let toastTimer = null;
 let isScrubbing = false;
 let jfSearchTimer = null;
-const DL_STORAGE_KEY = 'vlc_carbon_android_downloads';
 let downloads = [];
 let activeInfoItem = null;
 let infoReqSeq = 0;
 let infoEpReqSeq = 0;
 let activeInfoEpisodes = [];
 let activeInfoPlayTarget = null;
+let pendingQualityItem = null;
 
+// Intro/Outro segment tracking
+let activeSegments = [];
+let chapterSegmentsDerived = false;
+let currentVisibleSegment = null;
+let autoSkippedIntroKey = null;
+
+// DOM references
 const jfView = document.getElementById('jfView');
 const playerView = document.getElementById('playerView');
 const jfHero = document.getElementById('jfHero');
@@ -33,6 +64,7 @@ const jfHeroEpisodesBtn = document.getElementById('jfHeroEpisodesBtn');
 const jfHeroInfoBtn = document.getElementById('jfHeroInfoBtn');
 const jfHeroDownloadBtn = document.getElementById('jfHeroDownloadBtn');
 const jfDownloadsBtn = document.getElementById('jfDownloadsBtn');
+const jfSettingsBtn = document.getElementById('jfSettingsBtn');
 const jfDownloadsModal = document.getElementById('jfDownloadsModal');
 const jfDownloadsList = document.getElementById('jfDownloadsList');
 const jfInfoModal = document.getElementById('jfInfoModal');
@@ -54,18 +86,29 @@ const infoEpisodeList = document.getElementById('infoEpisodeList');
 const jfRows = document.getElementById('jfRows');
 const jfSearchInput = document.getElementById('jfSearchInput');
 const jfAccountBtn = document.getElementById('jfAccountBtn');
+
 const jfLoginModal = document.getElementById('jfLoginModal');
+const savedServersCount = document.getElementById('savedServersCount');
+const savedServersList = document.getElementById('savedServersList');
+const jfServerNameInput = document.getElementById('jfServerNameInput');
 const jfServerInput = document.getElementById('jfServerInput');
 const jfUserInput = document.getElementById('jfUserInput');
 const jfPassInput = document.getElementById('jfPassInput');
 const jfLoginError = document.getElementById('jfLoginError');
 const jfSignOutBtn = document.getElementById('jfSignOutBtn');
-const jfSeriesModal = document.getElementById('jfSeriesModal');
-const seriesBanner = document.getElementById('seriesBanner');
-const seriesTitle = document.getElementById('seriesTitle');
-const seriesOverview = document.getElementById('seriesOverview');
-const seasonTabs = document.getElementById('seasonTabs');
-const episodeList = document.getElementById('episodeList');
+
+const jfSettingsModal = document.getElementById('jfSettingsModal');
+const themeSeg = document.getElementById('themeSeg');
+const accentSwatches = document.getElementById('accentSwatches');
+const posterSizeSeg = document.getElementById('posterSizeSeg');
+const cardRadiusSeg = document.getElementById('cardRadiusSeg');
+const toggleHeroSwitch = document.getElementById('toggleHeroSwitch');
+const toggleAutoSkipSwitch = document.getElementById('toggleAutoSkipSwitch');
+const toggleAutoNextSwitch = document.getElementById('toggleAutoNextSwitch');
+
+const jfQualityModal = document.getElementById('jfQualityModal');
+const qualityItemTitle = document.getElementById('qualityItemTitle');
+const qualityOptionsList = document.getElementById('qualityOptionsList');
 
 const mediaEyebrow = document.getElementById('mediaEyebrow');
 const mediaTitle = document.getElementById('mediaTitle');
@@ -78,9 +121,64 @@ const progressWrap = document.getElementById('progressWrap');
 const progressFill = document.getElementById('progressFill');
 const progressThumb = document.getElementById('progressThumb');
 const chapterMarkers = document.getElementById('chapterMarkers');
+const skipSegmentBtn = document.getElementById('skipSegmentBtn');
+const prevBtn = document.getElementById('prevBtn');
+const nextBtn = document.getElementById('nextBtn');
 const speedBtn = document.getElementById('speedBtn');
 const audioBtn = document.getElementById('audioBtn');
 const subBtn = document.getElementById('subBtn');
+const pipBtn = document.getElementById('pipBtn');
+
+// --- Settings & Appearance ---
+
+function loadSettings() {
+  try {
+    const raw = localStorage.getItem(SETTINGS_KEY);
+    if (raw) settings = { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
+  } catch (_) {
+    settings = { ...DEFAULT_SETTINGS };
+  }
+  applySettings();
+}
+
+function saveSettings() {
+  localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+  applySettings();
+}
+
+function applySettings() {
+  const root = document.documentElement;
+  if (settings.theme === 'light') root.setAttribute('data-theme', 'light');
+  else root.removeAttribute('data-theme');
+
+  root.style.setProperty('--accent', settings.accent || '#FF221B');
+
+  const widths = { compact: ['104px', '186px'], standard: ['124px', '218px'], large: ['148px', '256px'] };
+  const [cw, lw] = widths[settings.posterSize] || widths.standard;
+  root.style.setProperty('--card-width', cw);
+  root.style.setProperty('--card-landscape-width', lw);
+
+  const radii = { sharp: '6px', rounded: '12px', soft: '18px' };
+  root.style.setProperty('--card-radius', radii[settings.cardRadius] || '12px');
+
+  if (heroItem) {
+    jfHero.classList.toggle('hidden', !settings.showHero);
+  }
+
+  syncSettingsUI();
+}
+
+function syncSettingsUI() {
+  themeSeg.querySelectorAll('.seg-btn').forEach(b => b.classList.toggle('active', b.dataset.val === settings.theme));
+  accentSwatches.querySelectorAll('.swatch-btn').forEach(b => b.classList.toggle('active', b.dataset.val === settings.accent));
+  posterSizeSeg.querySelectorAll('.seg-btn').forEach(b => b.classList.toggle('active', b.dataset.val === settings.posterSize));
+  cardRadiusSeg.querySelectorAll('.seg-btn').forEach(b => b.classList.toggle('active', b.dataset.val === settings.cardRadius));
+  toggleHeroSwitch.checked = Boolean(settings.showHero);
+  toggleAutoSkipSwitch.checked = Boolean(settings.autoSkipIntro);
+  toggleAutoNextSwitch.checked = Boolean(settings.autoNext);
+}
+
+// --- Core Helpers ---
 
 function formatTime(ms) {
   const totalSec = Math.max(0, Math.floor(ms / 1000));
@@ -95,21 +193,24 @@ function showToast(text) {
   osdToast.textContent = text;
   osdToast.classList.add('show');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => osdToast.classList.remove('show'), 1600);
+  toastTimer = setTimeout(() => osdToast.classList.remove('show'), 1800);
 }
 
 function hasOpenModal() {
   return !jfLoginModal.classList.contains('hidden') ||
-    !jfSeriesModal.classList.contains('hidden') ||
     !jfInfoModal.classList.contains('hidden') ||
-    !jfDownloadsModal.classList.contains('hidden');
+    !jfDownloadsModal.classList.contains('hidden') ||
+    !jfSettingsModal.classList.contains('hidden') ||
+    !jfQualityModal.classList.contains('hidden');
 }
 
 function closeModals() {
   jfLoginModal.classList.add('hidden');
-  jfSeriesModal.classList.add('hidden');
   jfInfoModal.classList.add('hidden');
   jfDownloadsModal.classList.add('hidden');
+  jfSettingsModal.classList.add('hidden');
+  jfQualityModal.classList.add('hidden');
+  pendingQualityItem = null;
 }
 
 function resetHudTimer() {
@@ -124,13 +225,25 @@ function resetHudTimer() {
   }
 }
 
+function updatePrevNextButtons() {
+  const hasPrev = currentIndex > 0;
+  const hasNext = currentIndex >= 0 && currentIndex + 1 < playlist.length;
+  prevBtn.classList.toggle('dimmed', !hasPrev);
+  nextBtn.classList.toggle('dimmed', !hasNext);
+}
+
 function showLibrary() {
   if (activeJfItem && lastStatus) {
     jf.reportPlaybackStopped(activeJfItem, lastStatus.time_ms);
   }
   activeJfItem = null;
+  pendingResumeMs = 0;
+  activeSegments = [];
+  currentVisibleSegment = null;
+  skipSegmentBtn.classList.add('hidden');
   vlc.stop();
-  vlc.setFullscreen(false);
+  vlc.setFullscreen(true);
+  if (vlc.setOrientation) vlc.setOrientation('portrait');
   playerView.classList.add('hidden');
   jfView.classList.remove('hidden');
   if (jf.isConnected()) loadJellyfinHome();
@@ -141,25 +254,101 @@ function showPlayer() {
   jfView.classList.add('hidden');
   playerView.classList.remove('hidden');
   vlc.setFullscreen(true);
+  if (vlc.setOrientation) vlc.setOrientation('landscape');
   resetHudTimer();
 }
 
+// --- Saved Servers & Account UI ---
+
 function updateJfAccountUI() {
   if (jf.isConnected()) {
-    jfAccountBtn.textContent = jf.session.username;
+    jfAccountBtn.textContent = jf.session.serverName || jf.session.username || 'Server';
     jfSignOutBtn.classList.remove('hidden');
   } else {
-    jfAccountBtn.textContent = 'Sign In';
+    jfAccountBtn.textContent = 'Servers';
     jfSignOutBtn.classList.add('hidden');
   }
 }
 
+function renderSavedServersList() {
+  const list = jf.getSavedServers();
+  savedServersCount.textContent = `${list.length} / ${JF_MAX_SERVERS}`;
+  savedServersList.innerHTML = '';
+
+  if (list.length === 0) {
+    savedServersList.innerHTML = '<div style="font-size:12px;color:var(--text-secondary);padding:6px 2px;">No saved servers yet. Connect below to save up to 5.</div>';
+    return;
+  }
+
+  const activeKey = jf.isConnected()
+    ? jf.serverEntryKey(jf.session.serverUrl, jf.session.userId)
+    : null;
+
+  list.forEach((srv) => {
+    const isCurrent = srv.id === activeKey;
+    const row = document.createElement('div');
+    row.className = `server-item ${isCurrent ? 'active' : ''}`;
+
+    const info = document.createElement('div');
+    info.className = 'server-item-info';
+    info.innerHTML = `
+      <div class="server-item-name">
+        ${isCurrent ? '<span class="server-active-dot"></span>' : ''}
+        <span>${srv.name}</span>
+      </div>
+      <div class="server-item-sub">${srv.username} · ${srv.serverUrl}</div>
+    `;
+    info.addEventListener('click', () => {
+      if (jf.switchSavedServer(srv.id)) {
+        updateJfAccountUI();
+        closeModals();
+        loadJellyfinHome();
+      }
+    });
+
+    const btns = document.createElement('div');
+    btns.className = 'server-item-btns';
+
+    const renameBtn = document.createElement('button');
+    renameBtn.type = 'button';
+    renameBtn.className = 'mini-icon-btn';
+    renameBtn.title = 'Rename';
+    renameBtn.textContent = '✎';
+    renameBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const next = window.prompt('Rename server:', srv.name);
+      if (next && next.trim()) {
+        jf.renameSavedServer(srv.id, next.trim());
+        updateJfAccountUI();
+        renderSavedServersList();
+      }
+    });
+
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'mini-icon-btn';
+    delBtn.title = 'Delete';
+    delBtn.textContent = '×';
+    delBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      jf.deleteSavedServer(srv.id);
+      updateJfAccountUI();
+      renderSavedServersList();
+      if (!jf.isConnected()) renderJfDisconnected();
+    });
+
+    btns.append(renameBtn, delBtn);
+    row.append(info, btns);
+    savedServersList.appendChild(row);
+  });
+}
+
 function openJfLoginModal() {
   jfLoginError.classList.add('hidden');
-  if (jf.session) {
-    jfServerInput.value = jf.session.serverUrl || '';
-    jfUserInput.value = jf.session.username || '';
-  }
+  renderSavedServersList();
+  jfServerNameInput.value = '';
+  jfServerInput.value = '';
+  jfUserInput.value = '';
   jfPassInput.value = '';
   jfLoginModal.classList.remove('hidden');
 }
@@ -176,6 +365,8 @@ function renderJfDisconnected() {
   const btn = document.getElementById('jfEmptyConnectBtn');
   if (btn) btn.addEventListener('click', openJfLoginModal);
 }
+
+// --- Formatting & Queue Helpers ---
 
 function formatItemLabel(item) {
   if (item.Type === 'Episode') {
@@ -197,7 +388,10 @@ function formatItemLabel(item) {
 
 function getResumeMs(item) {
   const ticks = item && item.UserData && item.UserData.PlaybackPositionTicks;
-  return ticks && ticks > 0 ? Math.floor(ticks / 10000) : 0;
+  const ms = ticks && ticks > 0 ? Math.floor(ticks / 10000) : 0;
+  const totalMs = item && item.RunTimeTicks ? Math.floor(item.RunTimeTicks / 10000) : 0;
+  if (totalMs > 0 && ms > totalMs - 10000) return 0;
+  return ms > 3000 ? ms : 0;
 }
 
 function getProgressPct(item) {
@@ -213,114 +407,209 @@ function jfItemToEntry(item) {
     eyebrow: lbl.eyebrow,
     target: jf.streamUrl(item.Id),
     jfItemId: item.Id,
+    itemType: item.Type || '',
+    seriesId: item.SeriesId || null,
+    seasonId: item.SeasonId || null,
+    seasonNum: item.ParentIndexNumber != null ? item.ParentIndexNumber : null,
     resumeMs: getResumeMs(item),
   };
 }
 
-function playIndex(idx) {
+// --- Playback, Reliable Resume & Episode Auto-Queuing ---
+
+function playIndex(idx, useResume = true) {
   if (idx < 0 || idx >= playlist.length) return;
-  if (activeJfItem && lastStatus) {
+  if (activeJfItem && lastStatus && lastStatus.time_ms > 0) {
     jf.reportPlaybackStopped(activeJfItem, lastStatus.time_ms);
   }
   currentIndex = idx;
   const item = playlist[idx];
   activeJfItem = item.jfItemId || null;
-  pendingResumeMs = item.resumeMs || 0;
+  pendingResumeMs = useResume ? (item.resumeMs || 0) : 0;
+  resumeAttempts = 0;
+  lastResumeAttemptAt = 0;
+  resumeDeadlineAt = pendingResumeMs > 0 ? Date.now() + 15000 : 0;
+  playbackEndHandled = false;
   lastJfSyncTime = 0;
+
+  activeSegments = [];
+  chapterSegmentsDerived = false;
+  currentVisibleSegment = null;
+  autoSkippedIntroKey = null;
+  skipSegmentBtn.classList.add('hidden');
 
   mediaEyebrow.textContent = item.eyebrow || 'JELLYFIN';
   mediaTitle.textContent = item.name;
   mediaMeta.textContent = item.subtitle || '';
   chapterMarkers.innerHTML = '';
+  updatePrevNextButtons();
 
   showPlayer();
-  vlc.open(item.target);
+  if (vlc.openAt) {
+    vlc.openAt(item.target, pendingResumeMs);
+  } else {
+    vlc.open(item.target);
+  }
   if (vlc.setMetadata) {
     vlc.setMetadata(item.name || 'VLC Carbon', item.subtitle || 'VLC Carbon');
   }
-  if (activeJfItem) jf.reportPlaybackStart(activeJfItem, pendingResumeMs);
+  if (activeJfItem) {
+    jf.reportPlaybackStart(activeJfItem, pendingResumeMs);
+    fetchSegmentsForCurrent(activeJfItem);
+  }
+}
+
+async function fetchSegmentsForCurrent(itemId) {
+  try {
+    const segs = await jf.getMediaSegments(itemId);
+    if (activeJfItem === itemId && segs && segs.length > 0) {
+      activeSegments = segs;
+    }
+  } catch (_) {}
+}
+
+function deriveChapterSegments(chapters, lengthMs) {
+  if (!Array.isArray(chapters) || chapters.length === 0) return [];
+  const found = [];
+  for (let i = 0; i < chapters.length; i++) {
+    const ch = chapters[i];
+    const name = String(ch.name || '').trim();
+    if (!name) continue;
+    const startMs = ch.time_offset_ms || 0;
+    let endMs = ch.duration_ms > 0 ? startMs + ch.duration_ms : 0;
+    if (endMs <= startMs) {
+      const next = chapters[i + 1];
+      endMs = next ? next.time_offset_ms : lengthMs;
+    }
+    if (endMs <= startMs + 3000) continue;
+
+    let type = null;
+    if (/\b(intro|opening|op|main\s*title|title\s*sequence)\b/i.test(name)) type = 'intro';
+    else if (/\b(recap|previously)\b/i.test(name)) type = 'recap';
+    else if (/\b(outro|credits|ending|ed|end\s*credits)\b/i.test(name)) type = 'outro';
+    else if (/\b(preview|next\s*time)\b/i.test(name)) type = 'preview';
+
+    if (type) found.push({ type, startMs, endMs });
+  }
+  return found;
+}
+
+async function ensureEpisodeQueue(item) {
+  if (!jf.isConnected() || !item || item.Type !== 'Episode') return;
+  try {
+    let seriesId = item.SeriesId;
+    let seasonId = item.SeasonId;
+    if (!seriesId || !seasonId) {
+      const details = await jf.getItemDetails(item.Id);
+      if (details) {
+        seriesId = details.SeriesId || seriesId;
+        seasonId = details.SeasonId || seasonId;
+      }
+    }
+    if (!seriesId) return;
+
+    if (!seasonId) {
+      const seasons = await jf.getSeasons(seriesId);
+      const match = seasons.find(s => s.IndexNumber === item.ParentIndexNumber) || seasons[0];
+      if (match) seasonId = match.Id;
+    }
+    if (!seasonId) return;
+
+    const episodes = await jf.getEpisodes(seriesId, seasonId);
+    if (!episodes || episodes.length === 0) return;
+    if (activeJfItem !== item.Id) return;
+
+    const idx = episodes.findIndex(ep => ep.Id === item.Id);
+    if (idx < 0) return;
+
+    playlist = episodes.map(jfItemToEntry);
+    currentIndex = idx;
+    updatePrevNextButtons();
+  } catch (_) {}
+}
+
+async function advanceToNextEpisode(autoTriggered = false) {
+  if (currentIndex >= 0 && currentIndex + 1 < playlist.length) {
+    const nextItem = playlist[currentIndex + 1];
+    showToast(`Up Next: ${nextItem.name}`);
+    playIndex(currentIndex + 1, false);
+    return true;
+  }
+
+  const cur = playlist[currentIndex];
+  if (cur && cur.seriesId && jf.isConnected()) {
+    try {
+      const seasons = await jf.getSeasons(cur.seriesId);
+      if (Array.isArray(seasons) && seasons.length > 0) {
+        let sIdx = seasons.findIndex(s => s.Id === cur.seasonId);
+        if (sIdx < 0 && cur.seasonNum != null) {
+          sIdx = seasons.findIndex(s => s.IndexNumber === cur.seasonNum);
+        }
+        if (sIdx >= 0 && sIdx + 1 < seasons.length) {
+          const nextSeason = seasons[sIdx + 1];
+          const nextEps = await jf.getEpisodes(cur.seriesId, nextSeason.Id);
+          if (nextEps && nextEps.length > 0) {
+            playlist = nextEps.map(jfItemToEntry);
+            showToast(`Up Next: ${playlist[0].name}`);
+            playIndex(0, false);
+            return true;
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
+  if (autoTriggered) {
+    showLibrary();
+  } else {
+    showToast('Last episode');
+  }
+  return false;
+}
+
+function goToPrevEpisode() {
+  if (currentIndex > 0) {
+    playIndex(currentIndex - 1, false);
+  } else if (lastStatus && lastStatus.time_ms > 5000) {
+    pendingResumeMs = 0;
+    vlc.setTime(0);
+    showToast('Restarted');
+    resetHudTimer();
+  } else {
+    showToast('First episode');
+  }
 }
 
 function playJellyfinItem(item, queueList = null, startIndex = 0) {
   closeModals();
   if (queueList && queueList.length > 0) {
     playlist = queueList.map(jfItemToEntry);
-    playIndex(startIndex);
+    playIndex(startIndex, true);
   } else {
     playlist = [jfItemToEntry(item)];
-    playIndex(0);
-  }
-}
-
-async function openSeriesModal(seriesItem) {
-  seriesTitle.textContent = seriesItem.Name || 'Series';
-  seriesOverview.textContent = seriesItem.Overview || '';
-  const bg = jf.backdropUrl(seriesItem, 900);
-  seriesBanner.style.backgroundImage = bg ? `url("${bg}")` : 'none';
-  seasonTabs.innerHTML = '';
-  episodeList.innerHTML = '<div style="padding:16px;color:var(--text-secondary);">Loading seasons...</div>';
-  jfSeriesModal.classList.remove('hidden');
-
-  try {
-    const seasons = await jf.getSeasons(seriesItem.Id);
-    if (!seasons || seasons.length === 0) {
-      episodeList.innerHTML = '<div style="padding:16px;color:var(--text-secondary);">No seasons found.</div>';
-      return;
+    playIndex(0, true);
+    if (item.Type === 'Episode') {
+      ensureEpisodeQueue(item);
     }
-    seasons.forEach((season, idx) => {
-      const btn = document.createElement('button');
-      btn.className = `season-tab ${idx === 0 ? 'active' : ''}`;
-      btn.textContent = season.Name || `Season ${idx + 1}`;
-      btn.addEventListener('click', () => {
-        seasonTabs.querySelectorAll('.season-tab').forEach(b => b.classList.remove('active'));
-        btn.classList.add('active');
-        loadSeasonEpisodes(seriesItem.Id, season.Id);
-      });
-      seasonTabs.appendChild(btn);
-    });
-    loadSeasonEpisodes(seriesItem.Id, seasons[0].Id);
-  } catch (err) {
-    episodeList.innerHTML = `<div style="padding:16px;color:var(--text-secondary);">${err.message}</div>`;
   }
 }
 
-async function loadSeasonEpisodes(seriesId, seasonId) {
-  episodeList.innerHTML = '<div style="padding:16px;color:var(--text-secondary);">Loading episodes...</div>';
-  try {
-    const episodes = await jf.getEpisodes(seriesId, seasonId);
-    episodeList.innerHTML = '';
-    episodes.forEach((ep, idx) => {
-      const row = document.createElement('div');
-      row.className = 'ep-row';
-      const pct = getProgressPct(ep);
-      const thumb = jf.cardImageUrl(ep, true);
-      const epNum = ep.IndexNumber != null ? `${ep.IndexNumber}. ` : '';
-      const dlEntry = findDownload(ep.Id);
-      const dlDone = dlEntry && dlEntry.status === 'completed';
-      const dlActive = dlEntry && isDlActive(dlEntry);
-      row.innerHTML = `
-        <div class="ep-thumb">
-          ${thumb ? `<img src="${thumb}" loading="lazy" alt="">` : ''}
-          ${pct > 1 ? `<div class="jf-progress-bar"><div class="jf-progress-fill" style="width:${pct.toFixed(1)}%"></div></div>` : ''}
-        </div>
-        <div class="ep-info">
-          <div class="ep-title">${epNum}${ep.Name}</div>
-          <div class="ep-desc">${ep.Overview || ''}</div>
-        </div>
-        <button class="ep-dl-btn ${dlDone ? 'done' : ''}" data-dl-ep="${ep.Id}">${dlDone ? 'Saved' : dlActive ? `${dlPct(dlEntry)}%` : 'Save'}</button>
-      `;
-      row.querySelector('.ep-dl-btn').addEventListener('click', (e) => {
-        e.stopPropagation();
-        if (dlDone || dlActive) openDownloadsModal();
-        else startJfDownload(ep);
-      });
-      row.addEventListener('click', () => playJellyfinItem(ep, episodes, idx));
-      episodeList.appendChild(row);
-    });
-  } catch (err) {
-    episodeList.innerHTML = `<div style="padding:16px;color:var(--text-secondary);">${err.message}</div>`;
+function handlePlaybackEnded() {
+  if (playbackEndHandled) return;
+  playbackEndHandled = true;
+  if (activeJfItem && lastStatus) {
+    jf.reportPlaybackStopped(activeJfItem, lastStatus.length_ms || lastStatus.time_ms);
+  }
+  if (settings.autoNext) {
+    advanceToNextEpisode(true);
+  } else {
+    showLibrary();
   }
 }
+
+window.onAndroidPlaybackEnded = handlePlaybackEnded;
+
+// --- Cards & Home Rows ---
 
 function handleJfCardClick(item) {
   if (item.Type === 'Series') openInfoModal(item);
@@ -367,6 +656,8 @@ function buildJfRow(title, items, landscape = false) {
   return section;
 }
 
+// --- Downloads & On-Demand Quality Picker ---
+
 function loadDownloads() {
   try {
     const raw = localStorage.getItem(DL_STORAGE_KEY);
@@ -390,8 +681,10 @@ function isDlActive(entry) {
 }
 
 function dlPct(entry) {
-  if (!entry || !entry.total || entry.total <= 0) return 0;
-  return Math.min(100, Math.round((entry.downloaded / entry.total) * 100));
+  if (!entry) return 0;
+  const denom = entry.total > 0 ? entry.total : (entry.estimatedTotal || 0);
+  if (!denom || denom <= 0) return 0;
+  return Math.min(99, Math.round((entry.downloaded / denom) * 100));
 }
 
 function formatBytes(bytes) {
@@ -401,7 +694,60 @@ function formatBytes(bytes) {
   return `${Math.round(bytes / 1024)} KB`;
 }
 
-function detectExtension(item) {
+function estimatePresetBytes(item, preset) {
+  if (preset.key === 'original') {
+    const src = item && item.MediaSources && item.MediaSources[0];
+    return (src && src.Size > 0) ? src.Size : 0;
+  }
+  const ticks = item && item.RunTimeTicks;
+  if (!ticks || ticks <= 0) return 0;
+  const seconds = ticks / 10000000;
+  const totalBitrate = preset.videoBitrate + preset.audioBitrate;
+  return Math.round((totalBitrate * seconds) / 8);
+}
+
+function openQualityModal(item) {
+  if (!jf.isConnected() || !item || item.Type === 'Series') return;
+  const existing = findDownload(item.Id);
+  if (existing && (isDlActive(existing) || existing.status === 'completed')) {
+    openDownloadsModal();
+    return;
+  }
+  pendingQualityItem = item;
+  const lbl = formatItemLabel(item);
+  qualityItemTitle.textContent = lbl.title;
+  qualityOptionsList.innerHTML = '';
+
+  QUALITY_PRESETS.forEach((preset) => {
+    const estBytes = estimatePresetBytes(item, preset);
+    const sizeLabel = estBytes > 0
+      ? `${preset.key === 'original' ? '' : '~'}${formatBytes(estBytes)}`
+      : (preset.key === 'original' ? 'Source' : 'Transcode');
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'quality-option';
+    btn.innerHTML = `
+      <div class="quality-opt-main">
+        <span class="quality-opt-title">${preset.label}</span>
+        <span class="quality-opt-desc">${preset.desc}</span>
+      </div>
+      <span class="quality-opt-size">${sizeLabel}</span>
+    `;
+    btn.addEventListener('click', () => {
+      const targetItem = pendingQualityItem;
+      jfQualityModal.classList.add('hidden');
+      pendingQualityItem = null;
+      if (targetItem) startJfDownload(targetItem, preset);
+    });
+    qualityOptionsList.appendChild(btn);
+  });
+
+  jfQualityModal.classList.remove('hidden');
+}
+
+function detectExtension(item, preset) {
+  if (preset && preset.key !== 'original') return 'mp4';
   if (item.Path && item.Path.includes('.')) {
     const ext = item.Path.split('.').pop().toLowerCase().replace(/[^a-z0-9]/g, '');
     if (ext && ext.length <= 5) return ext;
@@ -414,8 +760,9 @@ function detectExtension(item) {
   return 'mkv';
 }
 
-function buildDownloadFileName(item) {
-  const ext = detectExtension(item);
+function buildDownloadFileName(item, preset) {
+  const ext = detectExtension(item, preset);
+  const tag = preset && preset.key !== 'original' ? ` [${preset.key}]` : '';
   let base;
   if (item.Type === 'Episode') {
     const s = item.ParentIndexNumber != null ? `S${String(item.ParentIndexNumber).padStart(2, '0')}` : '';
@@ -424,10 +771,10 @@ function buildDownloadFileName(item) {
   } else {
     base = item.ProductionYear ? `${item.Name} (${item.ProductionYear})` : item.Name;
   }
-  return `${base}.${ext}`;
+  return `${base}${tag}.${ext}`;
 }
 
-function startJfDownload(item) {
+function startJfDownload(item, preset = QUALITY_PRESETS[0]) {
   if (!jf.isConnected() || !item || item.Type === 'Series') return;
   const existing = findDownload(item.Id);
   if (existing && isDlActive(existing)) {
@@ -435,12 +782,14 @@ function startJfDownload(item) {
     return;
   }
   const lbl = formatItemLabel(item);
-  const fileName = buildDownloadFileName(item);
+  const fileName = buildDownloadFileName(item, preset);
+  const url = jf.downloadUrl(item, preset);
+  const estTotal = estimatePresetBytes(item, preset);
   const raw = vlc.startDownload(
-    jf.downloadUrl(item.Id),
+    url,
     jf.authHeader(jf.session.accessToken),
     fileName,
-    lbl.title
+    `${lbl.title} (${preset.key})`
   );
   const res = JSON.parse(raw);
   if (res.error) {
@@ -448,11 +797,13 @@ function startJfDownload(item) {
       id: item.Id,
       dlId: -1,
       title: lbl.title,
-      subtitle: lbl.sub,
+      subtitle: `${preset.label} · ${lbl.sub}`,
       eyebrow: item.Type === 'Episode' ? 'OFFLINE · EPISODE' : 'OFFLINE · MOVIE',
+      quality: preset.key,
       filePath: '',
       downloaded: 0,
       total: 0,
+      estimatedTotal: estTotal,
       status: 'error',
       error: res.error,
     }, ...downloads.filter(d => d.id !== item.Id)];
@@ -461,11 +812,13 @@ function startJfDownload(item) {
       id: item.Id,
       dlId: res.downloadId,
       title: lbl.title,
-      subtitle: lbl.sub,
+      subtitle: `${preset.label} · ${lbl.sub}`,
       eyebrow: item.Type === 'Episode' ? 'OFFLINE · EPISODE' : 'OFFLINE · MOVIE',
+      quality: preset.key,
       filePath: '',
       downloaded: 0,
       total: 0,
+      estimatedTotal: estTotal,
       status: 'pending',
       error: null,
     }, ...downloads.filter(d => d.id !== item.Id)];
@@ -557,13 +910,16 @@ function renderDownloadsList() {
     row.className = 'dl-item';
     const pct = dlPct(entry);
     const active = isDlActive(entry);
+    const qTag = entry.quality ? `[${entry.quality}] · ` : '';
     let subText = '';
     if (active) {
-      subText = entry.total > 0
-        ? `${entry.status === 'paused' ? 'Paused' : 'Downloading'} ${pct}% · ${formatBytes(entry.downloaded)} / ${formatBytes(entry.total)}`
-        : `${entry.status === 'pending' ? 'Queued...' : `Downloading · ${formatBytes(entry.downloaded)}`}`;
+      const denom = entry.total > 0 ? entry.total : (entry.estimatedTotal || 0);
+      const approx = entry.total <= 0 && denom > 0 ? '~' : '';
+      subText = denom > 0
+        ? `${qTag}${entry.status === 'paused' ? 'Paused' : 'Downloading'} ${approx}${pct}% · ${formatBytes(entry.downloaded)} / ${approx}${formatBytes(denom)}`
+        : `${qTag}${entry.status === 'pending' ? 'Preparing...' : `Downloading · ${formatBytes(entry.downloaded)}`}`;
     } else if (entry.status === 'completed') {
-      subText = `Saved offline · ${formatBytes(entry.downloaded || entry.total)}`;
+      subText = `${qTag}Saved offline · ${formatBytes(entry.downloaded || entry.total)}`;
     } else {
       subText = entry.error || 'Download failed';
     }
@@ -610,7 +966,7 @@ function renderDownloadsList() {
           jfItemId: null,
           resumeMs: 0,
         }];
-        playIndex(0);
+        playIndex(0, false);
       });
       actions.appendChild(playBtn);
     }
@@ -649,6 +1005,8 @@ function openDownloadsModal() {
   renderDownloadsList();
   jfDownloadsModal.classList.remove('hidden');
 }
+
+// --- Card Touch Gestures (Short Press Play / Long Press Info) ---
 
 function bindCardTouchGestures(card, item) {
   let pressTimer = null;
@@ -719,6 +1077,8 @@ function bindCardTouchGestures(card, item) {
     }
   });
 }
+
+// --- Info & Episodes Modal ---
 
 function formatRuntime(ticks) {
   if (!ticks || ticks <= 0) return '';
@@ -851,8 +1211,9 @@ function updateInfoModalDownloadUI() {
   if (isDlActive(entry)) {
     const pct = dlPct(entry);
     infoDownloadBtn.textContent = `Downloading ${pct}%`;
-    infoDlText.textContent = entry.total > 0
-      ? `Downloading ${pct}% · ${formatBytes(entry.downloaded)} / ${formatBytes(entry.total)}`
+    const denom = entry.total > 0 ? entry.total : (entry.estimatedTotal || 0);
+    infoDlText.textContent = denom > 0
+      ? `Downloading ${pct}% · ${formatBytes(entry.downloaded)} / ${formatBytes(denom)}`
       : `Downloading · ${formatBytes(entry.downloaded)}`;
     infoDlFill.style.width = `${pct}%`;
     infoDlCancelBtn.textContent = 'Cancel';
@@ -1028,7 +1389,7 @@ async function loadInfoEpisodes(seriesId, seasonId, highlightEpisodeId = null, p
         e.stopPropagation();
         const cur = findDownload(ep.Id);
         if (cur && (cur.status === 'completed' || isDlActive(cur))) openDownloadsModal();
-        else startJfDownload(ep);
+        else openQualityModal(ep);
       });
 
       main.append(thumbWrap, meta, dlBtn);
@@ -1095,6 +1456,8 @@ async function openInfoModal(item) {
   }
 }
 
+// --- Home & Search ---
+
 function renderJfHero(item) {
   heroItem = item;
   if (!item) {
@@ -1110,7 +1473,7 @@ function renderJfHero(item) {
   jfHeroPlayBtn.textContent = getResumeMs(item) > 0 ? 'Resume' : 'Play';
   jfHeroEpisodesBtn.classList.toggle('hidden', item.Type !== 'Series' && !item.SeriesId);
   updateHeroDownloadBtn();
-  jfHero.classList.remove('hidden');
+  jfHero.classList.toggle('hidden', !settings.showHero);
 }
 
 async function loadJellyfinHome() {
@@ -1132,7 +1495,7 @@ async function loadJellyfinHome() {
     ].filter(Boolean).forEach(r => jfRows.appendChild(r));
   } catch (err) {
     jfHero.classList.add('hidden');
-    jfRows.innerHTML = `<div class="jf-empty"><p>${err.message}</p><button class="ghost-btn small" id="jfRetryBtn">Reconnect</button></div>`;
+    jfRows.innerHTML = `<div class="jf-empty"><p>${err.message}</p><button class="ghost-btn small" id="jfRetryBtn">Servers</button></div>`;
     const btn = document.getElementById('jfRetryBtn');
     if (btn) btn.addEventListener('click', openJfLoginModal);
   }
@@ -1154,6 +1517,37 @@ async function runJfSearch(query) {
   }
 }
 
+// --- Status Polling, Verified Resume & Intro/Outro Skipper ---
+
+function updateSkipSegmentUI(timeMs) {
+  const seg = activeSegments.find(s => timeMs >= s.startMs && timeMs < s.endMs - 1000) || null;
+  currentVisibleSegment = seg;
+  if (!seg) {
+    skipSegmentBtn.classList.add('hidden');
+    return;
+  }
+
+  const segKey = `${activeJfItem || 'local'}_${seg.type}_${seg.startMs}`;
+  if (seg.type === 'intro' && settings.autoSkipIntro && autoSkippedIntroKey !== segKey) {
+    autoSkippedIntroKey = segKey;
+    vlc.setTime(seg.endMs);
+    showToast('Skipped Intro');
+    skipSegmentBtn.classList.add('hidden');
+    return;
+  }
+
+  const hasNextEp = currentIndex >= 0 && currentIndex + 1 < playlist.length;
+  let label = 'Skip';
+  if (seg.type === 'intro') label = 'Skip Intro';
+  else if (seg.type === 'recap') label = 'Skip Recap';
+  else if (seg.type === 'preview') label = 'Skip Preview';
+  else if (seg.type === 'outro') label = hasNextEp ? 'Next Episode →' : 'Skip Credits';
+  else label = 'Skip Segment';
+
+  skipSegmentBtn.textContent = label;
+  skipSegmentBtn.classList.remove('hidden');
+}
+
 function pollStatus() {
   if (playerView.classList.contains('hidden')) return;
   try {
@@ -1161,11 +1555,22 @@ function pollStatus() {
     const prevEnded = lastStatus && lastStatus.state === 'ended';
     lastStatus = st;
 
-    if (pendingResumeMs > 0 && st.length_ms > 0 && (st.state === 'playing' || st.state === 'paused')) {
-      const targetMs = pendingResumeMs;
-      pendingResumeMs = 0;
-      vlc.setTime(targetMs);
-      showToast(`Resumed at ${formatTime(targetMs)}`);
+    // Verified Resume Logic
+    if (pendingResumeMs > 0) {
+      const now = Date.now();
+      if (now > resumeDeadlineAt || resumeAttempts >= 6) {
+        pendingResumeMs = 0;
+      } else if (st.length_ms > 0 && (st.state === 'playing' || st.state === 'paused')) {
+        const clampedTarget = Math.min(pendingResumeMs, Math.max(0, st.length_ms - 5000));
+        if (Math.abs(st.time_ms - clampedTarget) <= 8000) {
+          pendingResumeMs = 0;
+          showToast(`Resumed at ${formatTime(clampedTarget)}`);
+        } else if (st.is_seekable && (now - lastResumeAttemptAt >= 900)) {
+          lastResumeAttemptAt = now;
+          resumeAttempts++;
+          vlc.setTime(clampedTarget);
+        }
+      }
     }
 
     if (activeJfItem && (st.state === 'playing' || st.state === 'paused')) {
@@ -1188,14 +1593,25 @@ function pollStatus() {
       totalTime.textContent = formatTime(st.length_ms);
     }
 
-    if (st.length_ms > 0 && st.chapters && st.chapters.length > 1 && chapterMarkers.children.length === 0) {
-      st.chapters.forEach(ch => {
-        if (ch.time_offset_ms <= 0 || ch.time_offset_ms >= st.length_ms) return;
-        const tick = document.createElement('div');
-        tick.className = 'chapter-marker';
-        tick.style.left = `${((ch.time_offset_ms / st.length_ms) * 100).toFixed(2)}%`;
-        chapterMarkers.appendChild(tick);
-      });
+    if (st.length_ms > 0 && st.chapters && st.chapters.length > 0) {
+      if (st.chapters.length > 1 && chapterMarkers.children.length === 0) {
+        st.chapters.forEach(ch => {
+          if (ch.time_offset_ms <= 0 || ch.time_offset_ms >= st.length_ms) return;
+          const tick = document.createElement('div');
+          tick.className = 'chapter-marker';
+          tick.style.left = `${((ch.time_offset_ms / st.length_ms) * 100).toFixed(2)}%`;
+          chapterMarkers.appendChild(tick);
+        });
+      }
+      if (!chapterSegmentsDerived && activeSegments.length === 0) {
+        chapterSegmentsDerived = true;
+        const fromChapters = deriveChapterSegments(st.chapters, st.length_ms);
+        if (fromChapters.length > 0) activeSegments = fromChapters;
+      }
+    }
+
+    if (st.state === 'playing' || st.state === 'paused') {
+      updateSkipSegmentUI(st.time_ms);
     }
 
     speedBtn.textContent = `${st.rate.toFixed(2).replace(/\.00$/, '.0')}x`;
@@ -1203,13 +1619,15 @@ function pollStatus() {
     subBtn.textContent = activeSub && activeSub.id !== -1 ? `CC: ${activeSub.name.slice(0, 7)}` : 'CC: Off';
 
     if (st.state === 'ended' && !prevEnded) {
-      if (activeJfItem) jf.reportPlaybackStopped(activeJfItem, st.length_ms);
-      if (currentIndex + 1 < playlist.length) playIndex(currentIndex + 1);
+      handlePlaybackEnded();
     }
   } catch (_) {}
 }
 
+// --- Scrubber & Player Event Listeners ---
+
 function scrubToClientX(clientX) {
+  pendingResumeMs = 0;
   const rect = progressWrap.getBoundingClientRect();
   const pos = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
   progressFill.style.width = `${pos * 100}%`;
@@ -1239,12 +1657,28 @@ document.getElementById('centerStage').addEventListener('click', (e) => {
   else playerView.classList.add('hud-hidden');
 });
 
+skipSegmentBtn.addEventListener('click', (e) => {
+  e.stopPropagation();
+  if (!currentVisibleSegment) return;
+  const seg = currentVisibleSegment;
+  skipSegmentBtn.classList.add('hidden');
+  currentVisibleSegment = null;
+  if (seg.type === 'outro' && currentIndex >= 0 && currentIndex + 1 < playlist.length) {
+    advanceToNextEpisode(false);
+    return;
+  }
+  pendingResumeMs = 0;
+  vlc.setTime(seg.endMs);
+  showToast(seg.type === 'outro' ? 'Skipped Credits' : 'Skipped');
+});
+
 document.getElementById('backToLibBtn').addEventListener('click', showLibrary);
+pipBtn.addEventListener('click', () => { if (vlc.enterPip) vlc.enterPip(); });
 document.getElementById('playBtn').addEventListener('click', () => { vlc.togglePause(); resetHudTimer(); });
-document.getElementById('back10Btn').addEventListener('click', () => { vlc.seekRelative(-10000); showToast('-10s'); resetHudTimer(); });
-document.getElementById('fwd10Btn').addEventListener('click', () => { vlc.seekRelative(10000); showToast('+10s'); resetHudTimer(); });
-document.getElementById('prevBtn').addEventListener('click', () => { if (currentIndex > 0) playIndex(currentIndex - 1); });
-document.getElementById('nextBtn').addEventListener('click', () => { if (currentIndex + 1 < playlist.length) playIndex(currentIndex + 1); });
+document.getElementById('back10Btn').addEventListener('click', () => { pendingResumeMs = 0; vlc.seekRelative(-10000); showToast('-10s'); resetHudTimer(); });
+document.getElementById('fwd10Btn').addEventListener('click', () => { pendingResumeMs = 0; vlc.seekRelative(10000); showToast('+10s'); resetHudTimer(); });
+prevBtn.addEventListener('click', () => { goToPrevEpisode(); resetHudTimer(); });
+nextBtn.addEventListener('click', () => { advanceToNextEpisode(false); resetHudTimer(); });
 
 speedBtn.addEventListener('click', () => {
   const cur = lastStatus ? lastStatus.rate : 1.0;
@@ -1275,15 +1709,22 @@ subBtn.addEventListener('click', () => {
   resetHudTimer();
 });
 
+// --- Library & Modal Event Listeners ---
+
 jfAccountBtn.addEventListener('click', openJfLoginModal);
+jfSettingsBtn.addEventListener('click', () => {
+  syncSettingsUI();
+  jfSettingsModal.classList.remove('hidden');
+});
 document.getElementById('jfRefreshBtn').addEventListener('click', loadJellyfinHome);
 jfHeroPlayBtn.addEventListener('click', () => { if (heroItem) handleJfCardClick(heroItem); });
 jfDownloadsBtn.addEventListener('click', openDownloadsModal);
+
 jfHeroDownloadBtn.addEventListener('click', () => {
   if (!heroItem || heroItem.Type === 'Series') return;
   const entry = findDownload(heroItem.Id);
   if (entry && (entry.status === 'completed' || isDlActive(entry))) openDownloadsModal();
-  else startJfDownload(heroItem);
+  else openQualityModal(heroItem);
 });
 
 jfHeroInfoBtn.addEventListener('click', () => {
@@ -1308,7 +1749,7 @@ infoDownloadBtn.addEventListener('click', () => {
     jfInfoModal.classList.add('hidden');
     openDownloadsModal();
   } else {
-    startJfDownload(activeInfoItem);
+    openQualityModal(activeInfoItem);
   }
 });
 
@@ -1345,6 +1786,7 @@ jfSearchInput.addEventListener('input', () => {
 });
 
 document.getElementById('jfSignInSubmitBtn').addEventListener('click', async () => {
+  const customName = jfServerNameInput.value.trim();
   const server = jfServerInput.value.trim();
   const user = jfUserInput.value.trim();
   const pass = jfPassInput.value;
@@ -1355,7 +1797,7 @@ document.getElementById('jfSignInSubmitBtn').addEventListener('click', async () 
   }
   jfLoginError.classList.add('hidden');
   try {
-    await jf.login(server, user, pass);
+    await jf.login(server, user, pass, customName);
     updateJfAccountUI();
     closeModals();
     loadJellyfinHome();
@@ -1368,12 +1810,59 @@ document.getElementById('jfSignInSubmitBtn').addEventListener('click', async () 
 jfSignOutBtn.addEventListener('click', () => {
   jf.clearSession();
   updateJfAccountUI();
-  closeModals();
+  renderSavedServersList();
   renderJfDisconnected();
+});
+
+// Settings Controls
+themeSeg.addEventListener('click', (e) => {
+  const btn = e.target.closest('.seg-btn');
+  if (!btn) return;
+  settings.theme = btn.dataset.val;
+  saveSettings();
+});
+
+accentSwatches.addEventListener('click', (e) => {
+  const btn = e.target.closest('.swatch-btn');
+  if (!btn) return;
+  settings.accent = btn.dataset.val;
+  saveSettings();
+});
+
+posterSizeSeg.addEventListener('click', (e) => {
+  const btn = e.target.closest('.seg-btn');
+  if (!btn) return;
+  settings.posterSize = btn.dataset.val;
+  saveSettings();
+});
+
+cardRadiusSeg.addEventListener('click', (e) => {
+  const btn = e.target.closest('.seg-btn');
+  if (!btn) return;
+  settings.cardRadius = btn.dataset.val;
+  saveSettings();
+});
+
+toggleHeroSwitch.addEventListener('change', () => {
+  settings.showHero = toggleHeroSwitch.checked;
+  saveSettings();
+});
+
+toggleAutoSkipSwitch.addEventListener('change', () => {
+  settings.autoSkipIntro = toggleAutoSkipSwitch.checked;
+  saveSettings();
+});
+
+toggleAutoNextSwitch.addEventListener('change', () => {
+  settings.autoNext = toggleAutoNextSwitch.checked;
+  saveSettings();
 });
 
 document.querySelectorAll('.modal-close').forEach(btn => btn.addEventListener('click', closeModals));
 
+// --- Boot ---
+
+loadSettings();
 loadDownloads();
 jf.loadSession();
 updateJfAccountUI();
@@ -1383,6 +1872,11 @@ setInterval(pollStatus, 300);
 setInterval(pollDownloads, 1000);
 
 window.onAndroidBack = function () {
+  if (!jfQualityModal.classList.contains('hidden')) {
+    jfQualityModal.classList.add('hidden');
+    pendingQualityItem = null;
+    return true;
+  }
   if (hasOpenModal()) {
     closeModals();
     return true;
@@ -1396,10 +1890,10 @@ window.onAndroidBack = function () {
 
 window.onAndroidMediaAction = function (action) {
   if (action === 'next') {
-    if (currentIndex + 1 < playlist.length) playIndex(currentIndex + 1);
+    if (currentIndex >= 0 && currentIndex + 1 < playlist.length) advanceToNextEpisode(false);
     else vlc.seekRelative(10000);
   } else if (action === 'prev') {
-    if (currentIndex > 0) playIndex(currentIndex - 1);
+    if (currentIndex > 0) goToPrevEpisode();
     else vlc.seekRelative(-10000);
   }
 };
