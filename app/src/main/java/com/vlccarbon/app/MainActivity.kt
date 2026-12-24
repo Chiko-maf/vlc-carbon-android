@@ -1,13 +1,20 @@
 package com.vlccarbon.app
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.DownloadManager
+import android.app.PendingIntent
+import android.app.PictureInPictureParams
+import android.app.RemoteAction
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Color
+import android.graphics.drawable.Icon
 import android.media.AudioManager
 import android.media.MediaMetadata
 import android.media.session.MediaSession
@@ -16,6 +23,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.util.Rational
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -27,6 +35,8 @@ import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -51,6 +61,8 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var currentPlayerState: String = "idle"
     @Volatile private var hasVideo: Boolean = false
     @Volatile private var currentLengthMs: Long = 0L
+    @Volatile private var currentTitle: String = "VLC Carbon"
+    @Volatile private var currentSubtitle: String = ""
 
     private val noisyReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -70,6 +82,18 @@ class MainActivity : AppCompatActivity() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
         window.statusBarColor = Color.TRANSPARENT
         window.navigationBarColor = Color.TRANSPARENT
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED
+            ) {
+                ActivityCompat.requestPermissions(
+                    this,
+                    arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                    1001
+                )
+            }
+        }
 
         val root = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
@@ -92,7 +116,6 @@ class MainActivity : AppCompatActivity() {
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
             setBackgroundColor(Color.TRANSPARENT)
-            setLayerType(View.LAYER_TYPE_HARDWARE, null)
             overScrollMode = View.OVER_SCROLL_NEVER
             webViewClient = WebViewClient()
             webChromeClient = WebChromeClient()
@@ -115,6 +138,7 @@ class MainActivity : AppCompatActivity() {
 
         initVlc()
         setupMediaSession()
+        setupServiceActions()
         setupBackHandler()
 
         webView.loadUrl("file:///android_asset/index.html")
@@ -131,7 +155,8 @@ class MainActivity : AppCompatActivity() {
         )
         libVlc = LibVLC(this, options)
         mediaPlayer = MediaPlayer(libVlc).apply {
-            attachViews(videoLayout, null, true, false)
+            attachViews(videoLayout, null, true, true)
+            videoScale = MediaPlayer.ScaleType.SURFACE_BEST_FIT
             setEventListener { event ->
                 when (event.type) {
                     MediaPlayer.Event.Opening,
@@ -144,6 +169,14 @@ class MainActivity : AppCompatActivity() {
                         runOnUiThread {
                             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                             updateMediaSessionState(PlaybackState.STATE_PLAYING)
+                            MediaPlaybackService.startOrUpdate(
+                                this@MainActivity,
+                                currentTitle,
+                                currentSubtitle,
+                                true,
+                                mediaSession?.sessionToken
+                            )
+                            updatePipParams()
                         }
                     }
                     MediaPlayer.Event.Paused -> {
@@ -151,6 +184,14 @@ class MainActivity : AppCompatActivity() {
                         runOnUiThread {
                             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                             updateMediaSessionState(PlaybackState.STATE_PAUSED)
+                            MediaPlaybackService.startOrUpdate(
+                                this@MainActivity,
+                                currentTitle,
+                                currentSubtitle,
+                                false,
+                                mediaSession?.sessionToken
+                            )
+                            updatePipParams()
                         }
                     }
                     MediaPlayer.Event.Stopped -> {
@@ -160,6 +201,8 @@ class MainActivity : AppCompatActivity() {
                             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                             updateMediaSessionState(PlaybackState.STATE_STOPPED)
                             mediaSession?.isActive = false
+                            MediaPlaybackService.stop(this@MainActivity)
+                            updatePipParams()
                         }
                     }
                     MediaPlayer.Event.EndReached -> {
@@ -169,6 +212,8 @@ class MainActivity : AppCompatActivity() {
                             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                             updateMediaSessionState(PlaybackState.STATE_STOPPED)
                             mediaSession?.isActive = false
+                            MediaPlaybackService.stop(this@MainActivity)
+                            updatePipParams()
                         }
                     }
                     MediaPlayer.Event.EncounteredError -> {
@@ -178,6 +223,8 @@ class MainActivity : AppCompatActivity() {
                             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                             updateMediaSessionState(PlaybackState.STATE_ERROR)
                             mediaSession?.isActive = false
+                            MediaPlaybackService.stop(this@MainActivity)
+                            updatePipParams()
                         }
                     }
                     MediaPlayer.Event.Vout -> {
@@ -188,6 +235,117 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             }
+        }
+    }
+
+    private fun setupServiceActions() {
+        MediaPlaybackService.onAction = { action ->
+            runOnUiThread {
+                when (action) {
+                    MediaPlaybackService.ACTION_PLAY_PAUSE -> {
+                        val mp = mediaPlayer
+                        if (mp != null) {
+                            if (mp.isPlaying) mp.pause() else mp.play()
+                        }
+                    }
+                    MediaPlaybackService.ACTION_NEXT -> {
+                        webView.evaluateJavascript(
+                            "window.onAndroidMediaAction && window.onAndroidMediaAction('next')",
+                            null
+                        )
+                    }
+                    MediaPlaybackService.ACTION_PREV -> {
+                        webView.evaluateJavascript(
+                            "window.onAndroidMediaAction && window.onAndroidMediaAction('prev')",
+                            null
+                        )
+                    }
+                    MediaPlaybackService.ACTION_STOP -> {
+                        mediaPlayer?.stop()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun buildPipParams(): PictureInPictureParams? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return null
+        val isPlaying = mediaPlayer?.isPlaying == true
+
+        fun pi(action: String, code: Int): PendingIntent {
+            val intent = Intent(this, MediaPlaybackService::class.java).setAction(action)
+            return PendingIntent.getService(
+                this,
+                code,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        }
+
+        val actions = listOf(
+            RemoteAction(
+                Icon.createWithResource(this, android.R.drawable.ic_media_previous),
+                "Previous",
+                "Previous",
+                pi(MediaPlaybackService.ACTION_PREV, 11)
+            ),
+            RemoteAction(
+                Icon.createWithResource(
+                    this,
+                    if (isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
+                ),
+                if (isPlaying) "Pause" else "Play",
+                if (isPlaying) "Pause" else "Play",
+                pi(MediaPlaybackService.ACTION_PLAY_PAUSE, 12)
+            ),
+            RemoteAction(
+                Icon.createWithResource(this, android.R.drawable.ic_media_next),
+                "Next",
+                "Next",
+                pi(MediaPlaybackService.ACTION_NEXT, 13)
+            )
+        )
+
+        val builder = PictureInPictureParams.Builder()
+            .setAspectRatio(Rational(16, 9))
+            .setActions(actions)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setAutoEnterEnabled(isPlaying)
+        }
+        return builder.build()
+    }
+
+    private fun updatePipParams() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        try {
+            buildPipParams()?.let { setPictureInPictureParams(it) }
+        } catch (_: Exception) {}
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (Build.VERSION.SDK_INT in Build.VERSION_CODES.O until Build.VERSION_CODES.S) {
+            if (mediaPlayer?.isPlaying == true) {
+                try {
+                    buildPipParams()?.let { enterPictureInPictureMode(it) }
+                } catch (_: Exception) {}
+            }
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        webView.visibility = if (isInPictureInPictureMode) View.GONE else View.VISIBLE
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N || !isInPictureInPictureMode) {
+            webView.visibility = View.VISIBLE
         }
     }
 
@@ -306,6 +464,8 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        MediaPlaybackService.onAction = null
+        MediaPlaybackService.stop(this)
         try {
             unregisterReceiver(noisyReceiver)
         } catch (_: Exception) {}
@@ -329,6 +489,9 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 val vlc = libVlc ?: return@runOnUiThread
                 val mp = mediaPlayer ?: return@runOnUiThread
+                if (!mp.vlcVout.areViewsAttached()) {
+                    mp.attachViews(videoLayout, null, true, true)
+                }
                 hasVideo = false
                 currentLengthMs = 0L
                 val media = if (target.startsWith("http://") || target.startsWith("https://") || target.startsWith("content://")) {
@@ -367,6 +530,17 @@ class MainActivity : AppCompatActivity() {
                 mediaPlayer?.stop()
                 hasVideo = false
                 currentPlayerState = "stopped"
+            }
+        }
+
+        @JavascriptInterface
+        fun enterPip() {
+            runOnUiThread {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    try {
+                        buildPipParams()?.let { enterPictureInPictureMode(it) }
+                    } catch (_: Exception) {}
+                }
             }
         }
 
@@ -417,12 +591,23 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun setMetadata(title: String, subtitle: String) {
             runOnUiThread {
+                currentTitle = title.ifBlank { "VLC Carbon" }
+                currentSubtitle = subtitle
                 val meta = MediaMetadata.Builder()
-                    .putString(MediaMetadata.METADATA_KEY_TITLE, title)
-                    .putString(MediaMetadata.METADATA_KEY_ARTIST, subtitle)
+                    .putString(MediaMetadata.METADATA_KEY_TITLE, currentTitle)
+                    .putString(MediaMetadata.METADATA_KEY_ARTIST, currentSubtitle)
                     .build()
                 mediaSession?.setMetadata(meta)
                 mediaSession?.isActive = true
+                if (mediaPlayer?.isPlaying == true) {
+                    MediaPlaybackService.startOrUpdate(
+                        this@MainActivity,
+                        currentTitle,
+                        currentSubtitle,
+                        true,
+                        mediaSession?.sessionToken
+                    )
+                }
             }
         }
 
@@ -515,7 +700,7 @@ class MainActivity : AppCompatActivity() {
                 result.toString()
             } catch (e: Exception) {
                 result.put("status", 0)
-                result.put("body", e.message ?: "Network error")
+                result.put("error", e.message ?: "Network error")
                 result.toString()
             } finally {
                 conn?.disconnect()
@@ -523,12 +708,13 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
-        fun startDownload(urlStr: String, authHeader: String, fileName: String): Long {
+        fun startDownload(urlStr: String, authHeader: String, fileName: String, title: String): String {
+            val out = JSONObject()
             return try {
                 val safeName = fileName.replace(Regex("[<>:\"/\\\\|?*\\x00-\\x1F]"), "_").trim().ifEmpty { "media.mkv" }
                 val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
                 val req = DownloadManager.Request(Uri.parse(urlStr)).apply {
-                    setTitle(safeName)
+                    setTitle(title.ifBlank { safeName })
                     setDescription("VLC Carbon Offline Download")
                     addRequestHeader("Authorization", authHeader)
                     setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
@@ -540,9 +726,11 @@ class MainActivity : AppCompatActivity() {
                         "VLC Carbon/$safeName"
                     )
                 }
-                dm.enqueue(req)
-            } catch (_: Exception) {
-                -1L
+                out.put("downloadId", dm.enqueue(req))
+                out.toString()
+            } catch (e: Exception) {
+                out.put("error", e.message ?: "Could not start download")
+                out.toString()
             }
         }
 
@@ -550,15 +738,14 @@ class MainActivity : AppCompatActivity() {
         fun getDownloadStatus(dlId: Long): String {
             val out = JSONObject()
             if (dlId < 0) {
-                out.put("status", "error")
-                out.put("error", "Invalid download ID")
+                out.put("status", "missing")
                 return out.toString()
             }
             val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
             val query = DownloadManager.Query().setFilterById(dlId)
             dm.query(query)?.use { c ->
                 if (!c.moveToFirst()) {
-                    out.put("status", "cancelled")
+                    out.put("status", "missing")
                     return out.toString()
                 }
                 val statusInt = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
@@ -571,7 +758,7 @@ class MainActivity : AppCompatActivity() {
                     DownloadManager.STATUS_SUCCESSFUL -> "completed"
                     DownloadManager.STATUS_FAILED -> "error"
                     DownloadManager.STATUS_PAUSED -> "paused"
-                    DownloadManager.STATUS_PENDING,
+                    DownloadManager.STATUS_PENDING -> "pending"
                     DownloadManager.STATUS_RUNNING -> "downloading"
                     else -> "error"
                 }
@@ -579,16 +766,13 @@ class MainActivity : AppCompatActivity() {
                 out.put("status", statusStr)
                 out.put("downloaded", downloaded.coerceAtLeast(0L))
                 out.put("total", total.coerceAtLeast(0L))
+                out.put("reason", reason)
                 if (!localUri.isNullOrEmpty()) {
-                    out.put("filePath", Uri.parse(localUri).path ?: localUri)
-                }
-                if (statusInt == DownloadManager.STATUS_FAILED) {
-                    out.put("error", "Download failed (code $reason)")
+                    out.put("file_path", Uri.parse(localUri).path ?: localUri)
                 }
                 return out.toString()
             }
-            out.put("status", "error")
-            out.put("error", "Download not found")
+            out.put("status", "missing")
             return out.toString()
         }
 
@@ -600,10 +784,17 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
-        fun deleteDownload(filePath: String): Boolean {
+        fun deleteDownload(dlId: Long, filePath: String): Boolean {
             return try {
-                val f = File(filePath)
-                if (f.exists()) f.delete() else true
+                if (dlId >= 0) {
+                    val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+                    dm.remove(dlId)
+                }
+                if (filePath.isNotEmpty()) {
+                    val f = File(filePath)
+                    if (f.exists()) f.delete()
+                }
+                true
             } catch (_: Exception) {
                 false
             }
