@@ -35,8 +35,16 @@ let lastJfSyncTime = 0;
 let heroItem = null;
 let hudTimer = null;
 let toastTimer = null;
+let appToastTimer = null;
 let isScrubbing = false;
 let jfSearchTimer = null;
+let homeLoadSeq = 0;
+let searchReqSeq = 0;
+let serverConnectSeq = 0;
+let connectingServerId = null;
+let renamingServerId = null;
+let isAddingServer = false;
+let backdropDownTarget = null;
 let downloads = [];
 let activeInfoItem = null;
 let infoReqSeq = 0;
@@ -45,6 +53,9 @@ let activeInfoEpisodes = [];
 let activeInfoPlayTarget = null;
 let pendingQualityItem = null;
 
+// Background activity map so multiple async tasks drive the top bar cleanly
+const bgTasks = new Map();
+
 // Intro/Outro segment tracking
 let activeSegments = [];
 let chapterSegmentsDerived = false;
@@ -52,6 +63,10 @@ let currentVisibleSegment = null;
 let autoSkippedIntroKey = null;
 
 // DOM references
+const topProgressBar = document.getElementById('topProgressBar');
+const bgStatusPill = document.getElementById('bgStatusPill');
+const bgStatusText = document.getElementById('bgStatusText');
+const appToast = document.getElementById('appToast');
 const jfView = document.getElementById('jfView');
 const playerView = document.getElementById('playerView');
 const jfHero = document.getElementById('jfHero');
@@ -64,6 +79,7 @@ const jfHeroEpisodesBtn = document.getElementById('jfHeroEpisodesBtn');
 const jfHeroInfoBtn = document.getElementById('jfHeroInfoBtn');
 const jfHeroDownloadBtn = document.getElementById('jfHeroDownloadBtn');
 const jfDownloadsBtn = document.getElementById('jfDownloadsBtn');
+const jfRefreshBtn = document.getElementById('jfRefreshBtn');
 const jfSettingsBtn = document.getElementById('jfSettingsBtn');
 const jfDownloadsModal = document.getElementById('jfDownloadsModal');
 const jfDownloadsList = document.getElementById('jfDownloadsList');
@@ -88,14 +104,26 @@ const jfSearchInput = document.getElementById('jfSearchInput');
 const jfAccountBtn = document.getElementById('jfAccountBtn');
 
 const jfLoginModal = document.getElementById('jfLoginModal');
+const serverListView = document.getElementById('serverListView');
+const serverAddView = document.getElementById('serverAddView');
+const serverRenameView = document.getElementById('serverRenameView');
 const savedServersCount = document.getElementById('savedServersCount');
 const savedServersList = document.getElementById('savedServersList');
+const openAddServerBtn = document.getElementById('openAddServerBtn');
+const backToServerListBtn = document.getElementById('backToServerListBtn');
+const cancelAddServerBtn = document.getElementById('cancelAddServerBtn');
+const backFromRenameBtn = document.getElementById('backFromRenameBtn');
+const cancelRenameBtn = document.getElementById('cancelRenameBtn');
+const saveRenameBtn = document.getElementById('saveRenameBtn');
+const renameServerInput = document.getElementById('renameServerInput');
 const jfServerNameInput = document.getElementById('jfServerNameInput');
 const jfServerInput = document.getElementById('jfServerInput');
 const jfUserInput = document.getElementById('jfUserInput');
 const jfPassInput = document.getElementById('jfPassInput');
 const jfLoginError = document.getElementById('jfLoginError');
+const jfConnectHint = document.getElementById('jfConnectHint');
 const jfSignOutBtn = document.getElementById('jfSignOutBtn');
+const jfSignInSubmitBtn = document.getElementById('jfSignInSubmitBtn');
 
 const jfSettingsModal = document.getElementById('jfSettingsModal');
 const themeSeg = document.getElementById('themeSeg');
@@ -128,6 +156,75 @@ const speedBtn = document.getElementById('speedBtn');
 const audioBtn = document.getElementById('audioBtn');
 const subBtn = document.getElementById('subBtn');
 const pipBtn = document.getElementById('pipBtn');
+
+const ALL_MODALS = [jfLoginModal, jfInfoModal, jfDownloadsModal, jfSettingsModal, jfQualityModal];
+
+// --- Global Tactile Ripple & Press Feedback ---
+
+function bindGlobalTapFeedback() {
+  const interactiveSelector = 'button, .server-item, .quality-option, .info-ep-row, .seg-btn, .swatch-btn';
+  let activePressedEl = null;
+
+  const releasePressed = () => {
+    if (activePressedEl) {
+      activePressedEl.classList.remove('is-pressed');
+      activePressedEl = null;
+    }
+  };
+
+  document.addEventListener('pointerdown', (e) => {
+    const target = e.target.closest(interactiveSelector);
+    if (!target || target.disabled) return;
+    releasePressed();
+    activePressedEl = target;
+    target.classList.add('is-pressed');
+
+    if (navigator.vibrate) {
+      try { navigator.vibrate(10); } catch (_) {}
+    }
+
+    if (target.classList.contains('swatch-btn')) return;
+    const rect = target.getBoundingClientRect();
+    const size = Math.max(rect.width, rect.height) * 2.1;
+    const ripple = document.createElement('span');
+    ripple.className = 'tap-ripple';
+    ripple.style.width = `${size}px`;
+    ripple.style.height = `${size}px`;
+    ripple.style.left = `${e.clientX - rect.left}px`;
+    ripple.style.top = `${e.clientY - rect.top}px`;
+    target.appendChild(ripple);
+    setTimeout(() => ripple.remove(), 480);
+  }, { passive: true });
+
+  document.addEventListener('pointerup', releasePressed, { passive: true });
+  document.addEventListener('pointercancel', releasePressed, { passive: true });
+}
+
+// --- Background Activity Bar & Status Pill ---
+
+function setBgTask(key, label) {
+  bgTasks.set(key, label);
+  syncBgActivityUI();
+}
+
+function clearBgTask(key) {
+  bgTasks.delete(key);
+  syncBgActivityUI();
+}
+
+function syncBgActivityUI() {
+  const activeLabels = Array.from(bgTasks.values());
+  const busy = activeLabels.length > 0;
+  topProgressBar.classList.toggle('hidden', !busy);
+
+  const playerHidden = playerView.classList.contains('hidden');
+  if (busy && playerHidden) {
+    bgStatusText.textContent = activeLabels[activeLabels.length - 1];
+    bgStatusPill.classList.remove('hidden');
+  } else {
+    bgStatusPill.classList.add('hidden');
+  }
+}
 
 // --- Settings & Appearance ---
 
@@ -178,7 +275,7 @@ function syncSettingsUI() {
   toggleAutoNextSwitch.checked = Boolean(settings.autoNext);
 }
 
-// --- Core Helpers ---
+// --- Core Helpers & Modal Management ---
 
 function formatTime(ms) {
   const totalSec = Math.max(0, Math.floor(ms / 1000));
@@ -196,20 +293,34 @@ function showToast(text) {
   toastTimer = setTimeout(() => osdToast.classList.remove('show'), 1800);
 }
 
+function showAppToast(text, isError = false) {
+  if (!appToast) return;
+  appToast.textContent = text;
+  appToast.classList.toggle('err', Boolean(isError));
+  appToast.classList.add('show');
+  clearTimeout(appToastTimer);
+  appToastTimer = setTimeout(() => appToast.classList.remove('show'), isError ? 3000 : 2200);
+}
+
+function setRefreshSpinning(active) {
+  if (!jfRefreshBtn) return;
+  jfRefreshBtn.classList.toggle('is-loading', Boolean(active));
+}
+
+function closeModalEl(modalEl) {
+  if (!modalEl) return;
+  modalEl.classList.add('hidden');
+  if (modalEl === jfQualityModal) pendingQualityItem = null;
+}
+
 function hasOpenModal() {
-  return !jfLoginModal.classList.contains('hidden') ||
-    !jfInfoModal.classList.contains('hidden') ||
-    !jfDownloadsModal.classList.contains('hidden') ||
-    !jfSettingsModal.classList.contains('hidden') ||
-    !jfQualityModal.classList.contains('hidden');
+  return ALL_MODALS.some(m => m && !m.classList.contains('hidden'));
 }
 
 function closeModals() {
-  jfLoginModal.classList.add('hidden');
-  jfInfoModal.classList.add('hidden');
-  jfDownloadsModal.classList.add('hidden');
-  jfSettingsModal.classList.add('hidden');
-  jfQualityModal.classList.add('hidden');
+  ALL_MODALS.forEach(m => {
+    if (m) m.classList.add('hidden');
+  });
   pendingQualityItem = null;
 }
 
@@ -246,19 +357,21 @@ function showLibrary() {
   if (vlc.setOrientation) vlc.setOrientation('portrait');
   playerView.classList.add('hidden');
   jfView.classList.remove('hidden');
-  if (jf.isConnected()) loadJellyfinHome();
+  syncBgActivityUI();
+  if (jf.isConnected()) loadJellyfinHome(false);
   else renderJfDisconnected();
 }
 
 function showPlayer() {
   jfView.classList.add('hidden');
   playerView.classList.remove('hidden');
+  syncBgActivityUI();
   vlc.setFullscreen(true);
   if (vlc.setOrientation) vlc.setOrientation('landscape');
   resetHudTimer();
 }
 
-// --- Saved Servers & Account UI ---
+// --- Saved Servers 2-Step Modal ---
 
 function updateJfAccountUI() {
   if (jf.isConnected()) {
@@ -270,13 +383,57 @@ function updateJfAccountUI() {
   }
 }
 
+function showServerListView() {
+  serverAddView.classList.add('hidden');
+  serverRenameView.classList.add('hidden');
+  serverListView.classList.remove('hidden');
+  renderSavedServersList();
+}
+
+function showServerAddView() {
+  const list = jf.getSavedServers();
+  if (list.length >= JF_MAX_SERVERS) {
+    showAppToast(`Limit reached (${JF_MAX_SERVERS}/${JF_MAX_SERVERS}). Delete a server first.`, true);
+    return;
+  }
+  jfLoginError.classList.add('hidden');
+  jfConnectHint.classList.toggle('hidden', !isAddingServer);
+  serverListView.classList.add('hidden');
+  serverRenameView.classList.add('hidden');
+  serverAddView.classList.remove('hidden');
+  if (!isAddingServer) {
+    jfServerNameInput.value = '';
+    jfServerInput.value = '';
+    jfUserInput.value = '';
+    jfPassInput.value = '';
+  }
+}
+
+function showServerRenameView(srv) {
+  renamingServerId = srv.id;
+  renameServerInput.value = srv.name || '';
+  serverListView.classList.add('hidden');
+  serverAddView.classList.add('hidden');
+  serverRenameView.classList.remove('hidden');
+  setTimeout(() => renameServerInput.focus(), 60);
+}
+
 function renderSavedServersList() {
   const list = jf.getSavedServers();
   savedServersCount.textContent = `${list.length} / ${JF_MAX_SERVERS}`;
+  openAddServerBtn.disabled = list.length >= JF_MAX_SERVERS;
+  openAddServerBtn.textContent = list.length >= JF_MAX_SERVERS
+    ? `Max ${JF_MAX_SERVERS} Servers`
+    : '+ Add Server';
+
   savedServersList.innerHTML = '';
 
   if (list.length === 0) {
-    savedServersList.innerHTML = '<div style="font-size:12px;color:var(--text-secondary);padding:6px 2px;">No saved servers yet. Connect below to save up to 5.</div>';
+    savedServersList.innerHTML = `
+      <div style="font-size:12.5px;color:var(--text-secondary);padding:16px 6px;text-align:center;">
+        No saved servers yet. Tap <strong>+ Add Server</strong> below to connect one.
+      </div>
+    `;
     return;
   }
 
@@ -286,24 +443,21 @@ function renderSavedServersList() {
 
   list.forEach((srv) => {
     const isCurrent = srv.id === activeKey;
+    const isConnectingThis = srv.id === connectingServerId;
     const row = document.createElement('div');
-    row.className = `server-item ${isCurrent ? 'active' : ''}`;
+    row.className = `server-item ${isCurrent ? 'active' : ''} ${isConnectingThis ? 'connecting' : ''}`;
 
     const info = document.createElement('div');
     info.className = 'server-item-info';
     info.innerHTML = `
       <div class="server-item-name">
-        ${isCurrent ? '<span class="server-active-dot"></span>' : ''}
+        ${isConnectingThis ? '<span class="spinner accent-sm"></span>' : isCurrent ? '<span class="server-active-dot"></span>' : ''}
         <span>${srv.name}</span>
       </div>
-      <div class="server-item-sub">${srv.username} · ${srv.serverUrl}</div>
+      <div class="server-item-sub">${isConnectingThis ? 'Connecting...' : `${srv.username} · ${srv.serverUrl}`}</div>
     `;
     info.addEventListener('click', () => {
-      if (jf.switchSavedServer(srv.id)) {
-        updateJfAccountUI();
-        closeModals();
-        loadJellyfinHome();
-      }
+      selectSavedServer(srv);
     });
 
     const btns = document.createElement('div');
@@ -316,12 +470,7 @@ function renderSavedServersList() {
     renameBtn.textContent = '✎';
     renameBtn.addEventListener('click', (e) => {
       e.stopPropagation();
-      const next = window.prompt('Rename server:', srv.name);
-      if (next && next.trim()) {
-        jf.renameSavedServer(srv.id, next.trim());
-        updateJfAccountUI();
-        renderSavedServersList();
-      }
+      showServerRenameView(srv);
     });
 
     const delBtn = document.createElement('button');
@@ -332,8 +481,13 @@ function renderSavedServersList() {
     delBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       jf.deleteSavedServer(srv.id);
+      if (connectingServerId === srv.id) {
+        connectingServerId = null;
+        clearBgTask('serverSwitch');
+      }
       updateJfAccountUI();
       renderSavedServersList();
+      showAppToast(`Removed ${srv.name}`);
       if (!jf.isConnected()) renderJfDisconnected();
     });
 
@@ -343,27 +497,82 @@ function renderSavedServersList() {
   });
 }
 
-function openJfLoginModal() {
-  jfLoginError.classList.add('hidden');
+function selectSavedServer(srv) {
+  const mySeq = ++serverConnectSeq;
+  connectingServerId = srv.id;
   renderSavedServersList();
-  jfServerNameInput.value = '';
-  jfServerInput.value = '';
-  jfUserInput.value = '';
-  jfPassInput.value = '';
+
+  const switched = jf.switchSavedServer(srv.id);
+  if (!switched) return;
+
+  updateJfAccountUI();
+  setBgTask('serverSwitch', `Connecting to ${srv.name}...`);
+  showAppToast(`Switching to ${srv.name}...`);
+
+  // Short visual beat so the row ripple + spinner visibly register before closing
+  setTimeout(() => {
+    closeModalEl(jfLoginModal);
+    loadJellyfinHome(true, true).finally(() => {
+      if (mySeq === serverConnectSeq) {
+        connectingServerId = null;
+        clearBgTask('serverSwitch');
+        if (!jfLoginModal.classList.contains('hidden')) {
+          renderSavedServersList();
+        }
+      }
+    });
+  }, 140);
+}
+
+function openJfLoginModal(startInAdd = false) {
+  if (startInAdd) {
+    showServerAddView();
+  } else {
+    showServerListView();
+  }
   jfLoginModal.classList.remove('hidden');
 }
 
 function renderJfDisconnected() {
+  setRefreshSpinning(false);
+  clearBgTask('home');
   jfHero.classList.add('hidden');
   jfRows.innerHTML = `
     <div class="jf-empty">
       <h2 style="color: var(--text-primary); font-size: 20px;">Connect Jellyfin</h2>
-      <p>Sign in to direct-play your movies and shows with libVLC.</p>
-      <button class="primary-btn" id="jfEmptyConnectBtn">Connect Server</button>
+      <p>Pick a saved server or add a new one to start watching.</p>
+      <button type="button" class="primary-btn" id="jfEmptyConnectBtn">Choose Server</button>
     </div>
   `;
   const btn = document.getElementById('jfEmptyConnectBtn');
-  if (btn) btn.addEventListener('click', openJfLoginModal);
+  if (btn) btn.addEventListener('click', () => openJfLoginModal(false));
+}
+
+function renderHomeSkeleton(serverName) {
+  jfHero.classList.add('hidden');
+  jfRows.innerHTML = `
+    <div class="skel-wrap">
+      <div class="skel-label">
+        <div class="spinner accent-sm"></div>
+        <span>Loading ${serverName}...</span>
+      </div>
+      <div>
+        <div class="shimmer-box skel-title"></div>
+        <div class="skel-track">
+          <div class="shimmer-box skel-card wide"></div>
+          <div class="shimmer-box skel-card wide"></div>
+        </div>
+      </div>
+      <div>
+        <div class="shimmer-box skel-title"></div>
+        <div class="skel-track">
+          <div class="shimmer-box skel-card"></div>
+          <div class="shimmer-box skel-card"></div>
+          <div class="shimmer-box skel-card"></div>
+        </div>
+      </div>
+    </div>
+  `;
 }
 
 // --- Formatting & Queue Helpers ---
@@ -619,6 +828,7 @@ function handleJfCardClick(item) {
 function buildJfRow(title, items, landscape = false) {
   if (!items || items.length === 0) return null;
   const section = document.createElement('div');
+  section.className = 'jf-row-section';
   const header = document.createElement('div');
   header.className = 'jf-row-header';
   header.textContent = title;
@@ -736,8 +946,7 @@ function openQualityModal(item) {
     `;
     btn.addEventListener('click', () => {
       const targetItem = pendingQualityItem;
-      jfQualityModal.classList.add('hidden');
-      pendingQualityItem = null;
+      closeModalEl(jfQualityModal);
       if (targetItem) startJfDownload(targetItem, preset);
     });
     qualityOptionsList.appendChild(btn);
@@ -807,6 +1016,7 @@ function startJfDownload(item, preset = QUALITY_PRESETS[0]) {
       status: 'error',
       error: res.error,
     }, ...downloads.filter(d => d.id !== item.Id)];
+    showAppToast(res.error, true);
   } else {
     downloads = [{
       id: item.Id,
@@ -822,6 +1032,7 @@ function startJfDownload(item, preset = QUALITY_PRESETS[0]) {
       status: 'pending',
       error: null,
     }, ...downloads.filter(d => d.id !== item.Id)];
+    showAppToast(`Downloading (${preset.label})`);
   }
   saveDownloads();
   updateDownloadUI();
@@ -941,6 +1152,7 @@ function renderDownloadsList() {
 
     if (active) {
       const cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
       cancelBtn.className = 'ghost-btn small';
       cancelBtn.textContent = 'Cancel';
       cancelBtn.addEventListener('click', () => {
@@ -948,10 +1160,12 @@ function renderDownloadsList() {
         downloads = downloads.filter(d => d.id !== entry.id);
         saveDownloads();
         updateDownloadUI();
+        showAppToast('Download cancelled');
       });
       actions.appendChild(cancelBtn);
     } else if (entry.status === 'completed' && entry.filePath) {
       const playBtn = document.createElement('button');
+      playBtn.type = 'button';
       playBtn.className = 'primary-btn';
       playBtn.style.padding = '6px 12px';
       playBtn.style.fontSize = '12px';
@@ -973,6 +1187,7 @@ function renderDownloadsList() {
 
     if (!active) {
       const delBtn = document.createElement('button');
+      delBtn.type = 'button';
       delBtn.className = 'ghost-btn small';
       delBtn.textContent = 'Delete';
       delBtn.addEventListener('click', () => {
@@ -980,6 +1195,7 @@ function renderDownloadsList() {
         downloads = downloads.filter(d => d.id !== entry.id);
         saveDownloads();
         updateDownloadUI();
+        showAppToast('Download deleted');
       });
       actions.appendChild(delBtn);
     }
@@ -1240,7 +1456,7 @@ async function loadInfoSeasons(seriesId, highlightSeasonId = null, highlightEpis
   infoEpisodesSection.classList.remove('hidden');
   infoSeasonTabs.innerHTML = '';
   infoSeasonSummary.textContent = '';
-  infoEpisodeList.innerHTML = '<div style="padding:12px;color:var(--text-secondary);font-size:12.5px;">Loading seasons...</div>';
+  infoEpisodeList.innerHTML = '<div class="loading-inline"><div class="spinner"></div><span>Loading seasons...</span></div>';
   activeInfoEpisodes = [];
   activeInfoPlayTarget = null;
 
@@ -1284,7 +1500,7 @@ async function loadInfoSeasons(seriesId, highlightSeasonId = null, highlightEpis
 
 async function loadInfoEpisodes(seriesId, seasonId, highlightEpisodeId = null, parentReqId = infoReqSeq) {
   const epReqId = ++infoEpReqSeq;
-  infoEpisodeList.innerHTML = '<div style="padding:12px;color:var(--text-secondary);font-size:12.5px;">Loading episodes...</div>';
+  infoEpisodeList.innerHTML = '<div class="loading-inline"><div class="spinner"></div><span>Loading episodes...</span></div>';
   infoSeasonSummary.textContent = '';
 
   try {
@@ -1476,43 +1692,90 @@ function renderJfHero(item) {
   jfHero.classList.toggle('hidden', !settings.showHero);
 }
 
-async function loadJellyfinHome() {
+async function loadJellyfinHome(isManualRefresh = false, forceSkeleton = false) {
   if (!jf.isConnected()) {
     renderJfDisconnected();
     return;
   }
-  jfRows.innerHTML = '<div class="jf-empty">Loading library...</div>';
+  const reqId = ++homeLoadSeq;
+  const serverLabel = jf.session.serverName || 'server';
+  const hasContent = Boolean(jfRows.querySelector('.jf-row-track'));
+
+  setRefreshSpinning(true);
+  setBgTask('home', isManualRefresh ? `Refreshing ${serverLabel}...` : `Loading ${serverLabel}...`);
+  if (!hasContent || forceSkeleton) {
+    renderHomeSkeleton(serverLabel);
+  } else if (isManualRefresh) {
+    showAppToast(`Refreshing ${serverLabel}...`);
+  }
+
   try {
     const data = await jf.getHomeData();
+    if (reqId !== homeLoadSeq) return;
+    setRefreshSpinning(false);
+    clearBgTask('home');
+
     const featured = data.resume[0] || data.nextUp[0] || data.movies[0] || data.shows[0] || null;
     renderJfHero(featured);
     jfRows.innerHTML = '';
-    [
+    const built = [
       buildJfRow('Continue Watching', data.resume, true),
       buildJfRow('Next Up', data.nextUp, true),
       buildJfRow('Recently Added Movies', data.movies, false),
       buildJfRow('Recently Added Shows', data.shows, false),
-    ].filter(Boolean).forEach(r => jfRows.appendChild(r));
+    ].filter(Boolean);
+
+    if (built.length > 0) {
+      built.forEach(r => jfRows.appendChild(r));
+    } else {
+      jfRows.innerHTML = '<div class="jf-empty"><p>No movies or shows found on this server.</p></div>';
+    }
+
+    if (isManualRefresh) showAppToast(`Loaded ${serverLabel}`);
   } catch (err) {
+    if (reqId !== homeLoadSeq) return;
+    setRefreshSpinning(false);
+    clearBgTask('home');
     jfHero.classList.add('hidden');
-    jfRows.innerHTML = `<div class="jf-empty"><p>${err.message}</p><button class="ghost-btn small" id="jfRetryBtn">Servers</button></div>`;
-    const btn = document.getElementById('jfRetryBtn');
-    if (btn) btn.addEventListener('click', openJfLoginModal);
+    jfRows.innerHTML = `
+      <div class="jf-empty">
+        <p>${err.message}</p>
+        <div class="jf-empty-actions">
+          <button type="button" class="primary-btn" id="jfRetryLoadBtn">Retry</button>
+          <button type="button" class="ghost-btn small" id="jfRetryBtn">Servers</button>
+        </div>
+      </div>
+    `;
+    const retryBtn = document.getElementById('jfRetryLoadBtn');
+    if (retryBtn) retryBtn.addEventListener('click', () => loadJellyfinHome(true, true));
+    const srvBtn = document.getElementById('jfRetryBtn');
+    if (srvBtn) srvBtn.addEventListener('click', () => openJfLoginModal(false));
+    if (isManualRefresh) showAppToast(err.message, true);
   }
 }
 
 async function runJfSearch(query) {
   if (!jf.isConnected()) return;
-  if (!query.trim()) { loadJellyfinHome(); return; }
+  if (!query.trim()) {
+    clearBgTask('search');
+    loadJellyfinHome(false);
+    return;
+  }
+  const reqId = ++searchReqSeq;
+  setBgTask('search', `Searching "${query.trim()}"...`);
   jfHero.classList.add('hidden');
-  jfRows.innerHTML = '<div class="jf-empty">Searching...</div>';
+  jfRows.innerHTML = '<div class="loading-block"><div class="spinner"></div><span>Searching library...</span></div>';
   try {
     const items = await jf.search(query.trim());
+    if (reqId !== searchReqSeq) return;
+    clearBgTask('search');
     jfRows.innerHTML = '';
     const row = buildJfRow(`Results for "${query.trim()}"`, items, false);
     if (row) jfRows.appendChild(row);
     else jfRows.innerHTML = '<div class="jf-empty">No matching shows or movies.</div>';
   } catch (err) {
+    if (reqId !== searchReqSeq) return;
+    clearBgTask('search');
     jfRows.innerHTML = `<div class="jf-empty">${err.message}</div>`;
   }
 }
@@ -1555,7 +1818,6 @@ function pollStatus() {
     const prevEnded = lastStatus && lastStatus.state === 'ended';
     lastStatus = st;
 
-    // Verified Resume Logic
     if (pendingResumeMs > 0) {
       const now = Date.now();
       if (now > resumeDeadlineAt || resumeAttempts >= 6) {
@@ -1711,12 +1973,43 @@ subBtn.addEventListener('click', () => {
 
 // --- Library & Modal Event Listeners ---
 
-jfAccountBtn.addEventListener('click', openJfLoginModal);
+bgStatusPill.addEventListener('click', () => {
+  if (bgTasks.has('serverAdd') || bgTasks.has('serverSwitch')) {
+    openJfLoginModal(bgTasks.has('serverAdd'));
+  }
+});
+
+jfAccountBtn.addEventListener('click', () => openJfLoginModal(false));
+openAddServerBtn.addEventListener('click', showServerAddView);
+backToServerListBtn.addEventListener('click', showServerListView);
+cancelAddServerBtn.addEventListener('click', showServerListView);
+backFromRenameBtn.addEventListener('click', showServerListView);
+cancelRenameBtn.addEventListener('click', showServerListView);
+
+saveRenameBtn.addEventListener('click', () => {
+  const newName = renameServerInput.value.trim();
+  if (!newName || !renamingServerId) return;
+  jf.renameSavedServer(renamingServerId, newName);
+  renamingServerId = null;
+  updateJfAccountUI();
+  showServerListView();
+  showAppToast('Server renamed');
+});
+
 jfSettingsBtn.addEventListener('click', () => {
   syncSettingsUI();
   jfSettingsModal.classList.remove('hidden');
 });
-document.getElementById('jfRefreshBtn').addEventListener('click', loadJellyfinHome);
+
+jfRefreshBtn.addEventListener('click', () => {
+  if (jf.isConnected()) {
+    loadJellyfinHome(true, false);
+  } else {
+    showAppToast('Pick or add a Jellyfin server first');
+    openJfLoginModal(false);
+  }
+});
+
 jfHeroPlayBtn.addEventListener('click', () => { if (heroItem) handleJfCardClick(heroItem); });
 jfDownloadsBtn.addEventListener('click', openDownloadsModal);
 
@@ -1746,7 +2039,7 @@ infoDownloadBtn.addEventListener('click', () => {
   if (!activeInfoItem || activeInfoItem.Type === 'Series') return;
   const entry = findDownload(activeInfoItem.Id);
   if (entry && (entry.status === 'completed' || isDlActive(entry))) {
-    jfInfoModal.classList.add('hidden');
+    closeModalEl(jfInfoModal);
     openDownloadsModal();
   } else {
     openQualityModal(activeInfoItem);
@@ -1763,7 +2056,7 @@ infoDlCancelBtn.addEventListener('click', () => {
     saveDownloads();
     updateDownloadUI();
   } else if (entry.status === 'completed') {
-    jfInfoModal.classList.add('hidden');
+    closeModalEl(jfInfoModal);
     openDownloadsModal();
   } else {
     downloads = downloads.filter(d => d.id !== entry.id);
@@ -1785,7 +2078,7 @@ jfSearchInput.addEventListener('input', () => {
   jfSearchTimer = setTimeout(() => runJfSearch(jfSearchInput.value), 350);
 });
 
-document.getElementById('jfSignInSubmitBtn').addEventListener('click', async () => {
+jfSignInSubmitBtn.addEventListener('click', async () => {
   const customName = jfServerNameInput.value.trim();
   const server = jfServerInput.value.trim();
   const user = jfUserInput.value.trim();
@@ -1795,23 +2088,59 @@ document.getElementById('jfSignInSubmitBtn').addEventListener('click', async () 
     jfLoginError.classList.remove('hidden');
     return;
   }
+
+  const mySeq = ++serverConnectSeq;
+  const displayLabel = customName || server;
+  isAddingServer = true;
   jfLoginError.classList.add('hidden');
+  jfConnectHint.classList.remove('hidden');
+  jfSignInSubmitBtn.disabled = true;
+  jfSignInSubmitBtn.innerHTML = '<span class="spinner sm"></span><span>Connecting...</span>';
+  setBgTask('serverAdd', `Connecting to ${displayLabel}...`);
+
   try {
-    await jf.login(server, user, pass, customName);
-    updateJfAccountUI();
-    closeModals();
-    loadJellyfinHome();
+    const session = await jf.login(server, user, pass, customName, false);
+    const stillLatest = mySeq === serverConnectSeq;
+
+    if (stillLatest) {
+      jf.saveSession(session);
+      updateJfAccountUI();
+      if (!jfLoginModal.classList.contains('hidden')) {
+        closeModalEl(jfLoginModal);
+      }
+      showAppToast(`Connected to ${session.serverName}`);
+      loadJellyfinHome(false, true);
+    } else {
+      showAppToast(`Saved ${session.serverName}`);
+      if (!jfLoginModal.classList.contains('hidden')) {
+        renderSavedServersList();
+      }
+    }
   } catch (err) {
-    jfLoginError.textContent = err.message;
-    jfLoginError.classList.remove('hidden');
+    if (!jfLoginModal.classList.contains('hidden') && !serverAddView.classList.contains('hidden')) {
+      jfLoginError.textContent = err.message;
+      jfLoginError.classList.remove('hidden');
+    } else {
+      showAppToast(`${displayLabel}: ${err.message}`, true);
+    }
+  } finally {
+    isAddingServer = false;
+    clearBgTask('serverAdd');
+    jfConnectHint.classList.add('hidden');
+    jfSignInSubmitBtn.disabled = false;
+    jfSignInSubmitBtn.textContent = 'Connect & Save';
   }
 });
 
 jfSignOutBtn.addEventListener('click', () => {
+  serverConnectSeq++;
+  connectingServerId = null;
+  clearBgTask('serverSwitch');
   jf.clearSession();
   updateJfAccountUI();
   renderSavedServersList();
   renderJfDisconnected();
+  showAppToast('Disconnected');
 });
 
 // Settings Controls
@@ -1858,23 +2187,53 @@ toggleAutoNextSwitch.addEventListener('change', () => {
   saveSettings();
 });
 
-document.querySelectorAll('.modal-close').forEach(btn => btn.addEventListener('click', closeModals));
+// Foolproof Modal Close (X buttons + Intentional Tap Outside Backdrop)
+document.addEventListener('pointerdown', (e) => {
+  backdropDownTarget = e.target.classList && e.target.classList.contains('modal-backdrop')
+    ? e.target
+    : null;
+}, { passive: true });
+
+document.addEventListener('click', (e) => {
+  const closeBtn = e.target.closest('.modal-close');
+  if (closeBtn) {
+    e.preventDefault();
+    e.stopPropagation();
+    const parentBackdrop = closeBtn.closest('.modal-backdrop');
+    if (parentBackdrop) closeModalEl(parentBackdrop);
+    else closeModals();
+    return;
+  }
+  if (e.target.classList && e.target.classList.contains('modal-backdrop') && backdropDownTarget === e.target) {
+    e.preventDefault();
+    closeModalEl(e.target);
+  }
+  backdropDownTarget = null;
+});
 
 // --- Boot ---
 
+bindGlobalTapFeedback();
 loadSettings();
 loadDownloads();
 jf.loadSession();
 updateJfAccountUI();
-if (jf.isConnected()) loadJellyfinHome();
+if (jf.isConnected()) loadJellyfinHome(false, true);
 else renderJfDisconnected();
 setInterval(pollStatus, 300);
 setInterval(pollDownloads, 1000);
 
 window.onAndroidBack = function () {
   if (!jfQualityModal.classList.contains('hidden')) {
-    jfQualityModal.classList.add('hidden');
-    pendingQualityItem = null;
+    closeModalEl(jfQualityModal);
+    return true;
+  }
+  if (!jfLoginModal.classList.contains('hidden')) {
+    if (!serverAddView.classList.contains('hidden') || !serverRenameView.classList.contains('hidden')) {
+      showServerListView();
+      return true;
+    }
+    closeModalEl(jfLoginModal);
     return true;
   }
   if (hasOpenModal()) {

@@ -49,7 +49,10 @@ import org.videolan.libvlc.MediaPlayer
 import org.videolan.libvlc.util.VLCVideoLayout
 import java.io.File
 import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
 import java.net.URL
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import kotlin.math.ceil
 
 class MainActivity : AppCompatActivity() {
@@ -60,6 +63,7 @@ class MainActivity : AppCompatActivity() {
     private var libVlc: LibVLC? = null
     private var mediaPlayer: MediaPlayer? = null
     private var mediaSession: MediaSession? = null
+    private val httpExecutor: ExecutorService = Executors.newCachedThreadPool()
 
     @Volatile private var currentPlayerState: String = "idle"
     @Volatile private var hasVideo: Boolean = false
@@ -528,8 +532,43 @@ class MainActivity : AppCompatActivity() {
         })
     }
 
+    private fun performHttpRequest(urlStr: String, method: String, authHeader: String, body: String?): String {
+        val result = JSONObject()
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                requestMethod = method.uppercase()
+                connectTimeout = 5_000
+                readTimeout = 10_000
+                setRequestProperty("Authorization", authHeader)
+                setRequestProperty("Content-Type", "application/json")
+                if (!body.isNullOrEmpty() && (requestMethod == "POST" || requestMethod == "PUT")) {
+                    doOutput = true
+                    outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+                }
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+            result.put("status", code)
+            result.put("body", text)
+            result.toString()
+        } catch (_: SocketTimeoutException) {
+            result.put("status", 0)
+            result.put("error", "Connection timed out — check server & Wi-Fi")
+            result.toString()
+        } catch (e: Exception) {
+            result.put("status", 0)
+            result.put("error", e.message ?: "Network error")
+            result.toString()
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
     override fun onDestroy() {
         super.onDestroy()
+        httpExecutor.shutdownNow()
         MediaPlaybackService.onAction = null
         MediaPlaybackService.stop(this)
         try {
@@ -770,32 +809,24 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun httpRequest(urlStr: String, method: String, authHeader: String, body: String?): String {
-            val result = JSONObject()
-            var conn: HttpURLConnection? = null
-            return try {
-                conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-                    requestMethod = method.uppercase()
-                    connectTimeout = 12_000
-                    readTimeout = 20_000
-                    setRequestProperty("Authorization", authHeader)
-                    setRequestProperty("Content-Type", "application/json")
-                    if (!body.isNullOrEmpty() && (requestMethod == "POST" || requestMethod == "PUT")) {
-                        doOutput = true
-                        outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            return performHttpRequest(urlStr, method, authHeader, body)
+        }
+
+        @JavascriptInterface
+        fun httpRequestAsync(reqId: Int, urlStr: String, method: String, authHeader: String, body: String?) {
+            httpExecutor.execute {
+                val res = performHttpRequest(urlStr, method, authHeader, body)
+                val quoted = JSONObject.quote(res)
+                    .replace("\u2028", "\\u2028")
+                    .replace("\u2029", "\\u2029")
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) {
+                        webView.evaluateJavascript(
+                            "window.__onNativeHttp && window.__onNativeHttp($reqId, $quoted)",
+                            null
+                        )
                     }
                 }
-                val code = conn.responseCode
-                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-                val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
-                result.put("status", code)
-                result.put("body", text)
-                result.toString()
-            } catch (e: Exception) {
-                result.put("status", 0)
-                result.put("error", e.message ?: "Network error")
-                result.toString()
-            } finally {
-                conn?.disconnect()
             }
         }
 

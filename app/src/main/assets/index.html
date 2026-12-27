@@ -12,6 +12,17 @@
 <body>
 
 <div class="app-shell" id="appShell">
+  <div class="top-progress-bar hidden" id="topProgressBar">
+    <div class="top-progress-runner"></div>
+  </div>
+
+  <button type="button" class="bg-status-pill hidden" id="bgStatusPill">
+    <span class="spinner sm"></span>
+    <span id="bgStatusText">Connecting...</span>
+  </button>
+
+  <div class="app-toast" id="appToast"></div>
+
   <section class="jf-view" id="jfView">
     <div class="jf-topbar">
       <div class="jf-search-wrap">
@@ -19,10 +30,14 @@
         <input type="text" id="jfSearchInput" placeholder="Search shows & movies...">
       </div>
       <div class="jf-topbar-actions">
-        <button class="ghost-btn small" id="jfDownloadsBtn">Offline</button>
-        <button class="ghost-btn small" id="jfRefreshBtn" title="Refresh">&#x21bb;</button>
-        <button class="ghost-btn small" id="jfSettingsBtn" title="Settings">&#x2699;</button>
-        <button class="ghost-btn small" id="jfAccountBtn">Servers</button>
+        <button type="button" class="ghost-btn small" id="jfDownloadsBtn">Offline</button>
+        <button type="button" class="ghost-btn small icon-pill" id="jfRefreshBtn" title="Refresh" aria-label="Refresh">
+          <svg class="refresh-svg" viewBox="0 0 24 24"><path d="M17.65 6.35A7.958 7.958 0 0012 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0112 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>
+        </button>
+        <button type="button" class="ghost-btn small icon-pill" id="jfSettingsBtn" title="Settings" aria-label="Settings">
+          <svg viewBox="0 0 24 24"><path d="M19.14 12.94c.04-.31.06-.63.06-.94s-.02-.63-.06-.94l2.03-1.58a.49.49 0 00.12-.61l-1.92-3.32a.49.49 0 00-.59-.22l-2.39.96a7.03 7.03 0 00-1.62-.94l-.36-2.54a.484.484 0 00-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.49.49 0 00-.59.22L2.74 8.87a.48.48 0 00.12.61l2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94l-2.03 1.58a.49.49 0 00-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32a.48.48 0 00-.12-.61l-2.01-1.58zM12 15.6A3.6 3.6 0 1112 8.4a3.6 3.6 0 010 7.2z"/></svg>
+        </button>
+        <button type="button" class="ghost-btn small" id="jfAccountBtn">Servers</button>
       </div>
     </div>
 
@@ -34,10 +49,10 @@
           <h1 class="jf-hero-title" id="jfHeroTitle"></h1>
           <p class="jf-hero-desc" id="jfHeroDesc"></p>
           <div class="jf-hero-actions">
-            <button class="primary-btn" id="jfHeroPlayBtn">Play</button>
-            <button class="ghost-btn hidden" id="jfHeroEpisodesBtn">Episodes</button>
-            <button class="ghost-btn" id="jfHeroInfoBtn">More Info</button>
-            <button class="ghost-btn hidden" id="jfHeroDownloadBtn">Download</button>
+            <button type="button" class="primary-btn" id="jfHeroPlayBtn">Play</button>
+            <button type="button" class="ghost-btn hidden" id="jfHeroEpisodesBtn">Episodes</button>
+            <button type="button" class="ghost-btn" id="jfHeroInfoBtn">More Info</button>
+            <button type="button" class="ghost-btn hidden" id="jfHeroDownloadBtn">Download</button>
           </div>
         </div>
       </div>
@@ -48,7 +63,7 @@
 
   <section class="player-view hidden" id="playerView">
     <div class="top-vignette hud-el">
-      <button class="icon-btn" id="backToLibBtn">
+      <button type="button" class="icon-btn" id="backToLibBtn">
         <svg viewBox="0 0 24 24"><path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"/></svg>
       </button>
       <div class="title-block">
@@ -56,21 +71,21 @@
         <h2 class="media-title" id="mediaTitle">Loading...</h2>
         <div class="media-meta" id="mediaMeta"></div>
       </div>
-      <button class="pill-btn" id="pipBtn">PiP</button>
+      <button type="button" class="pill-btn" id="pipBtn">PiP</button>
     </div>
 
     <div class="center-stage" id="centerStage">
       <div class="osd-toast" id="osdToast"></div>
       <div class="center-controls hud-el">
-        <button class="circle-btn" id="back10Btn">-10s</button>
-        <button class="play-btn" id="playBtn">
+        <button type="button" class="circle-btn" id="back10Btn">-10s</button>
+        <button type="button" class="play-btn" id="playBtn">
           <svg id="playIcon" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
         </button>
-        <button class="circle-btn" id="fwd10Btn">+10s</button>
+        <button type="button" class="circle-btn" id="fwd10Btn">+10s</button>
       </div>
     </div>
 
-    <button class="skip-segment-btn hidden" id="skipSegmentBtn">Skip Intro</button>
+    <button type="button" class="skip-segment-btn hidden" id="skipSegmentBtn">Skip Intro</button>
 
     <div class="bottom-overlay hud-el">
       <div class="scrubber-container">
@@ -87,41 +102,82 @@
 
       <div class="controls-bar">
         <div class="ctrl-group">
-          <button class="pill-btn" id="prevBtn">Prev</button>
-          <button class="pill-btn" id="nextBtn">Next</button>
+          <button type="button" class="pill-btn" id="prevBtn">Prev</button>
+          <button type="button" class="pill-btn" id="nextBtn">Next</button>
         </div>
         <div class="ctrl-group">
-          <button class="pill-btn" id="speedBtn">1.0x</button>
-          <button class="pill-btn" id="audioBtn">Audio</button>
-          <button class="pill-btn" id="subBtn">CC: Off</button>
+          <button type="button" class="pill-btn" id="speedBtn">1.0x</button>
+          <button type="button" class="pill-btn" id="audioBtn">Audio</button>
+          <button type="button" class="pill-btn" id="subBtn">CC: Off</button>
         </div>
       </div>
     </div>
   </section>
 
-  <!-- Servers & Login Modal -->
+  <!-- Servers Picker & Add Server Modal (2-Step Flow) -->
   <div class="modal-backdrop hidden" id="jfLoginModal">
     <div class="modal-card server-modal">
-      <div class="modal-header">
-        <div class="modal-title-row">
-          <h3>Jellyfin Servers</h3>
-          <span class="count-pill" id="savedServersCount">0 / 5</span>
+      <!-- Step 1: Saved Servers List -->
+      <div class="server-subview" id="serverListView">
+        <div class="modal-header">
+          <div class="modal-title-row">
+            <h3>Jellyfin Servers</h3>
+            <span class="count-pill" id="savedServersCount">0 / 5</span>
+          </div>
+          <button type="button" class="icon-btn modal-close" aria-label="Close">&times;</button>
         </div>
-        <button class="icon-btn modal-close">&times;</button>
+
+        <div class="saved-servers-list" id="savedServersList"></div>
+
+        <div class="modal-actions space-between">
+          <button type="button" class="ghost-btn hidden" id="jfSignOutBtn">Disconnect</button>
+          <button type="button" class="primary-btn" id="openAddServerBtn">+ Add Server</button>
+        </div>
       </div>
 
-      <div class="saved-servers-list" id="savedServersList"></div>
+      <!-- Step 2: Add New Server Form -->
+      <div class="server-subview hidden" id="serverAddView">
+        <div class="modal-header">
+          <div class="modal-title-row">
+            <button type="button" class="icon-btn small-icon" id="backToServerListBtn" aria-label="Back">
+              <svg viewBox="0 0 24 24"><path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"/></svg>
+            </button>
+            <h3>Add Server</h3>
+          </div>
+          <button type="button" class="icon-btn modal-close" aria-label="Close">&times;</button>
+        </div>
 
-      <div class="modal-divider"></div>
-      <span class="info-section-label">Add / Connect Server</span>
-      <input type="text" class="text-input" id="jfServerNameInput" placeholder="Server Name (e.g. Home Server)">
-      <input type="text" class="text-input" id="jfServerInput" placeholder="http://192.168.0.87:8096">
-      <input type="text" class="text-input" id="jfUserInput" placeholder="Username">
-      <input type="password" class="text-input" id="jfPassInput" placeholder="Password">
-      <div class="jf-error hidden" id="jfLoginError"></div>
-      <div class="modal-actions">
-        <button class="ghost-btn hidden" id="jfSignOutBtn">Disconnect</button>
-        <button class="primary-btn" id="jfSignInSubmitBtn">Connect &amp; Save</button>
+        <input type="text" class="text-input" id="jfServerNameInput" placeholder="Server Name (e.g. Home Server)">
+        <input type="text" class="text-input" id="jfServerInput" placeholder="http://192.168.0.87:8096">
+        <input type="text" class="text-input" id="jfUserInput" placeholder="Username">
+        <input type="password" class="text-input" id="jfPassInput" placeholder="Password">
+
+        <div class="jf-error hidden" id="jfLoginError"></div>
+        <div class="jf-hint hidden" id="jfConnectHint">You can close this window — connecting in the background.</div>
+
+        <div class="modal-actions">
+          <button type="button" class="ghost-btn" id="cancelAddServerBtn">Back</button>
+          <button type="button" class="primary-btn" id="jfSignInSubmitBtn">Connect &amp; Save</button>
+        </div>
+      </div>
+
+      <!-- Step 3: Inline Rename Server -->
+      <div class="server-subview hidden" id="serverRenameView">
+        <div class="modal-header">
+          <div class="modal-title-row">
+            <button type="button" class="icon-btn small-icon" id="backFromRenameBtn" aria-label="Back">
+              <svg viewBox="0 0 24 24"><path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"/></svg>
+            </button>
+            <h3>Rename Server</h3>
+          </div>
+          <button type="button" class="icon-btn modal-close" aria-label="Close">&times;</button>
+        </div>
+
+        <input type="text" class="text-input" id="renameServerInput" placeholder="Server Name">
+        <div class="modal-actions">
+          <button type="button" class="ghost-btn" id="cancelRenameBtn">Cancel</button>
+          <button type="button" class="primary-btn" id="saveRenameBtn">Save Name</button>
+        </div>
       </div>
     </div>
   </div>
@@ -131,7 +187,7 @@
     <div class="modal-card settings-modal">
       <div class="modal-header">
         <h3>Settings</h3>
-        <button class="icon-btn modal-close">&times;</button>
+        <button type="button" class="icon-btn modal-close" aria-label="Close">&times;</button>
       </div>
 
       <div class="settings-body">
@@ -233,7 +289,7 @@
           <h3>Download Quality</h3>
           <div class="quality-sub" id="qualityItemTitle"></div>
         </div>
-        <button class="icon-btn modal-close">&times;</button>
+        <button type="button" class="icon-btn modal-close" aria-label="Close">&times;</button>
       </div>
       <div class="quality-list" id="qualityOptionsList"></div>
     </div>
@@ -243,7 +299,7 @@
   <div class="modal-backdrop hidden" id="jfInfoModal">
     <div class="modal-card info-modal">
       <div class="info-banner" id="infoBanner">
-        <button class="icon-btn modal-close info-close">&times;</button>
+        <button type="button" class="icon-btn modal-close info-close" aria-label="Close">&times;</button>
         <div class="info-banner-content">
           <span class="jf-hero-eyebrow" id="infoEyebrow">MOVIE</span>
           <h2 id="infoTitle"></h2>
@@ -253,13 +309,13 @@
       <div class="info-body">
         <p class="info-overview" id="infoOverview"></p>
         <div class="info-actions">
-          <button class="primary-btn" id="infoPlayBtn">Play</button>
-          <button class="ghost-btn" id="infoDownloadBtn">Download</button>
+          <button type="button" class="primary-btn" id="infoPlayBtn">Play</button>
+          <button type="button" class="ghost-btn" id="infoDownloadBtn">Download</button>
         </div>
         <div class="info-dl-wrap hidden" id="infoDlWrap">
           <div class="info-dl-top">
             <span id="infoDlText">Downloading...</span>
-            <button class="ghost-btn small" id="infoDlCancelBtn">Cancel</button>
+            <button type="button" class="ghost-btn small" id="infoDlCancelBtn">Cancel</button>
           </div>
           <div class="dl-bar"><div class="dl-bar-fill" id="infoDlFill" style="width:0%"></div></div>
         </div>
@@ -280,7 +336,7 @@
     <div class="modal-card">
       <div class="modal-header">
         <h3>Offline Downloads</h3>
-        <button class="icon-btn modal-close">&times;</button>
+        <button type="button" class="icon-btn modal-close" aria-label="Close">&times;</button>
       </div>
       <div class="dl-list" id="jfDownloadsList"></div>
     </div>
